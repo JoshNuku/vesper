@@ -41,6 +41,7 @@ from db import (  # noqa: E402
 PORT = int(os.getenv("PORT", 8000))
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
 MAX_BODY_BYTES = 1_000_000
+PAGES = ('/about', '/terms', '/privacy')
 
 DISCOVER_PATHS = {
     'popular_movies': ('movie/popular', 'movie'),
@@ -127,6 +128,10 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
         self.send_header('X-Content-Type-Options', 'nosniff')
         super().end_headers()
+
+    def translate_path(self, path):
+        page = urllib.parse.urlparse(path).path
+        return super().translate_path(f"{page}.html" if page in PAGES else path)
 
     def _json(self, status_code, data):
         payload = json.dumps(data, default=str).encode('utf-8')

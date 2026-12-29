@@ -396,6 +396,13 @@ class PostTest(ServerTestCase):
 
 
 class AppFilesTest(ServerTestCase):
+    def test_information_pages_have_short_addresses(self):
+        for path, heading in (("/about", "About Vesper"), ("/terms", "Terms of use"), ("/privacy?x=1", "Privacy policy")):
+            status, page = self.call("GET", path)
+            self.assertEqual((status, self.headers.get_content_type()), (200, "text/html"), path)
+            self.assertIn(f"<h1>{heading}</h1>", page)
+        self.assertEqual(self.call("GET", "/nothing-here")[0], 404)
+
     def test_install_files_have_the_types_browsers_need(self):
         for path, kind in (("/manifest.webmanifest", "application/manifest+json"), ("/sw.js", "text/javascript"),
                            ("/images/icon-192.png", "image/png")):

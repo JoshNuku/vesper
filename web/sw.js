@@ -1,7 +1,8 @@
 /* Keeps a copy of the app itself for offline use, and shows notifications.
    API replies are private, so they are never stored here. */
 const CACHE = 'vesper-1';
-const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png'];
+const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
+  '/about', '/terms', '/privacy', '/page.js', '/images/logo.svg'];
 const LIBRARIES = ['https://www.gstatic.com', 'https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
 const SLOW_MS = 4000;
 

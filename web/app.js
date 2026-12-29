@@ -225,16 +225,6 @@ async function logoutFirebase() {
 /* ==========================================================================
    Modals & Onboarding
    ========================================================================== */
-function openAboutModal() {
-  const modal = document.getElementById('aboutModal');
-  if (modal) modal.style.display = 'flex';
-}
-
-function closeAboutModal() {
-  const modal = document.getElementById('aboutModal');
-  if (modal) modal.style.display = 'none';
-}
-
 function openWelcome() {
   document.getElementById('welcomePublicToggle').checked = currentUser.is_public !== false;
   document.getElementById('welcomeModal').style.display = 'flex';
@@ -298,15 +288,64 @@ async function loadOpening() {
   try {
     const res = await fetch('/api/discover?category=upcoming');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const films = openingSoon((await res.json()).results, new Date().toLocaleDateString('en-CA'));
+    const today = todayHere();
+    const films = openingSoon((await res.json()).results, today);
     section.hidden = !films.length;
     document.getElementById('openingList').innerHTML = films.map(film => `
-      <li><img src="${tmdbImage(film.poster_path, 'w500')}" alt="">
-        <strong>${countdown(film.release_date)}</strong><span>${escapeHtml(film.title)}</span></li>`).join('');
+      <li><button type="button" data-film="${Number(film.id)}" aria-pressed="false" ${actionAttrs('pickFilm', {
+        id: film.id, title: film.title, poster_path: film.poster_path, release_date: film.release_date
+      })}><img src="${tmdbImage(film.poster_path, 'w500')}" alt="">
+        <strong>${countdown(film.release_date)}</strong><span>${escapeHtml(film.title)}</span></button></li>`).join('');
+    // Start with one that still has both alerts to come
+    if (films.length) tellStory(films.find(film => weekBefore(film.release_date, today)) || films[0]);
   } catch (e) {
     console.warn('Could not load upcoming films:', e);
     section.hidden = true;
   }
+}
+
+const todayHere = () => new Date().toLocaleDateString('en-CA');
+
+/* Put a real film and its real dates into "this is what happens". */
+function tellStory(film) {
+  const day = date => new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
+  const alertDay = weekBefore(film.release_date, todayHere());
+  // Keep a sequel's number on the same line as its name
+  document.getElementById('storyTitle').textContent = film.title.replace(/ (\S{1,3})$/, '\u00a0$1');
+  document.getElementById('storyWeekStep').hidden = !alertDay;
+  if (alertDay) document.getElementById('storyWeek').textContent = day(alertDay);
+  document.getElementById('storyDay').textContent = day(film.release_date);
+  const poster = document.getElementById('storyPoster');
+  poster.src = tmdbImage(film.poster_path, 'w780');
+  poster.hidden = false;
+  document.querySelectorAll('#openingList button').forEach(button =>
+    button.setAttribute('aria-pressed', button.dataset.film === String(film.id)));
+  showSamplePosts(film);
+}
+
+/* A film was chosen in the row: show its story, moving down only if it is out of sight. */
+function pickFilm(film) {
+  tellStory(film);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.getElementById('storyHeading').scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+}
+
+/* Made-up posts drawn by the real feed, so they look like what you get. */
+function showSamplePosts(film) {
+  const hoursAgo = hours => new Date(Date.now() - hours * 3600000).toISOString();
+  const by = name => ({ uid: name.toLowerCase(), display_name: name });
+  const posts = document.getElementById('samplePosts');
+  posts.innerHTML = (film ? postCard({
+    kind: 'commented', id: 0, user: by('Kofi'), at: hoursAgo(2), text: "Who's coming to see this with me?", likes: 4, liked: true, replies: 1,
+    titles: [{ tmdb_id: film.id, type: 'movie', title: film.title, poster_path: film.poster_path }]
+  }) : '') + postCard({
+    kind: 'rated', id: 0, user: by('Ama'), at: hoursAgo(26), text: 'Even better the second time.', score: 5, likes: 2,
+    titles: [{ tmdb_id: 27205, type: 'movie', title: 'Inception', poster_path: '/ljsZTbVsrQSqZgWeep2B1QiDKuh.jpg' }]
+  });
+  if (!film) return;
+  const thread = posts.querySelector('.post-thread');
+  thread.innerHTML = replyCard({ user_id: 'esi', user_name: 'Esi', created_at: hoursAgo(1), content: "Me. I'll get the seats." });
+  thread.hidden = false;
 }
 
 function showLandingPage() {
@@ -314,6 +353,7 @@ function showLandingPage() {
   const mainApp = document.getElementById('mainAppView');
   if (landing) landing.style.display = 'block';
   if (mainApp) mainApp.style.display = 'none';
+  if (!openingLoaded) showSamplePosts();
   loadOpening();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -1701,7 +1741,7 @@ async function loadSuggestions() {
 /* Buttons built with actionAttrs(). Only functions listed here can be called. */
 const ACTIONS = {
   openPlace, openDetailsPage, leaveDetails, openFriend, viewFriendWishlist, connectUser, disconnectUser,
-  openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
+  pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect
 };
 

@@ -87,6 +87,14 @@ function openingSoon(results, today, limit = 8) {
     .slice(0, limit).sort((a, b) => a.release_date.localeCompare(b.release_date));
 }
 
+/* The date of the week-before alert, or nothing if that has already come. */
+function weekBefore(release, today) {
+  const day = new Date(`${release}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - 7);
+  const date = day.toISOString().slice(0, 10);
+  return date > today ? date : null;
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFacts, releaseDates, nextRelease, openingSoon };
+  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFacts, releaseDates, nextRelease, openingSoon, weekBefore };
 }

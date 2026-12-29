@@ -82,3 +82,9 @@ test('openingSoon takes the most popular films still to come, soonest first', ()
   assert.deepEqual(t.openingSoon(list, '2026-12-29', 2).map(f => f.id), [3, 1]);
   assert.deepEqual(t.openingSoon(undefined, '2026-12-29'), []);
 });
+
+test('weekBefore is seven days earlier, or null once that has come', () => {
+  assert.equal(t.weekBefore('2027-01-06', '2026-12-29'), '2026-12-30');
+  assert.equal(t.weekBefore('2027-01-05', '2026-12-29'), null);
+  assert.equal(t.weekBefore('2026-12-31', '2026-12-29'), null);
+});
