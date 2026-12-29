@@ -48,6 +48,39 @@ function watchCountries(details, always) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/* The short line under a title. Leaves out anything we don't know. */
+function titleFacts(details, mediaType) {
+  const { runtime, number_of_seasons: seasons } = details;
+  const hours = Math.floor(runtime / 60);
+  const minutes = runtime % 60;
+  return [
+    String(details.release_date || details.first_air_date || details.release_year || '').slice(0, 4),
+    mediaType === 'tv' ? 'TV show' : 'Movie',
+    runtime ? [hours && `${hours}h`, minutes && `${minutes}m`].filter(Boolean).join(' ') : seasons ? `${seasons} season${seasons === 1 ? '' : 's'}` : '',
+    parseFloat(details.vote_average) ? `★ ${parseFloat(details.vote_average).toFixed(1)}` : ''
+  ].filter(Boolean);
+}
+
+/* TMDB release types: 2 limited cinema, 3 cinema, 4 digital, 5 disc */
+function releaseDates(details, country) {
+  const results = (details.release_dates && details.release_dates.results) || [];
+  const chosen = [country, 'US'].map(code => results.find(r => r.iso_3166_1 === code)).find(Boolean) || results[0];
+  if (!chosen) return { country: null, dates: [] };
+  const dates = [['In cinemas', 3, 2], ['Digital', 4], ['On disc', 5]].flatMap(([label, ...types]) => {
+    const release = types.map(type => chosen.release_dates.find(d => d.type === type)).find(Boolean);
+    return release ? [{ label, date: release.release_date.slice(0, 10) }] : [];
+  });
+  return { country: chosen.iso_3166_1, dates };
+}
+
+function nextRelease(details, country, today) {
+  const episode = details.next_episode_to_air;
+  if (episode && episode.air_date) {
+    return { label: `Season ${episode.season_number}, episode ${episode.episode_number}`, date: episode.air_date };
+  }
+  return releaseDates(details, country).dates.filter(d => d.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { countdown, homeRegion, watchOptions, watchCountries };
+  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFacts, releaseDates, nextRelease };
 }

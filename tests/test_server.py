@@ -59,10 +59,10 @@ class SignInTest(ServerTestCase):
             "/api/watchlist?user_id=ann", "/api/user/profile?uid=ann", "/api/users/search", "/api/connections?user_id=ann",
             "/api/ratings?tmdb_id=1", "/api/comments?tmdb_id=1", "/api/reminders?user_id=ann",
             "/api/user/activity?user_id=ann", "/api/upcoming", "/api/for-you", "/api/feed",
-            "/api/notifications", "/api/push/key")]
+            "/api/notifications", "/api/push/key", "/api/posts?tmdb_id=1&type=tv")]
         calls += [("POST", p) for p in (
             "/api/user/sync", "/api/user/settings", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
-            "/api/notifications/read", "/api/watchlist", "/api/watchlist/remove",
+            "/api/notifications/read", "/api/like", "/api/watchlist", "/api/watchlist/remove",
             "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
             "/api/reminders", "/api/reminders/update", "/api/reminders/delete")]
         calls += [("DELETE", p + "?user_id=ann&tmdb_id=1&rating_id=1&comment_id=1&reminder_id=1") for p in (
@@ -314,6 +314,63 @@ class FeedTest(ServerTestCase):
         self.assertEqual({(e["kind"], e["text"], e["titles"][0]["title"]) for e in feed},
                          {("rated", "Great", "Heat"), ("commented", "Again?", "Heat")})
         self.assertNotIn("example.test", json.dumps(feed))
+
+
+class PostTest(ServerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tmdb.side_effect = lambda path, **k: {"title": "Mirror"} if path.startswith("movie/") else {"name": "Breaking Bad"}
+        self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")
+        self.send.reset_mock()
+
+    def feed(self, user):
+        return self.call("GET", "/api/feed", user=user)[1]
+
+    def test_a_post_about_a_show_is_not_mistaken_for_a_film(self):
+        self.call("POST", "/api/comments", {"tmdb_id": 7001, "media_type": "tv", "content": "wow"}, "bob")
+        self.call("POST", "/api/ratings", {"tmdb_id": 7001, "media_type": "tv", "score": 5}, "bob")
+        self.assertEqual({(p["titles"][0]["type"], p["titles"][0]["title"]) for p in self.feed("ann")}, {("tv", "Breaking Bad")})
+        activity = self.call("GET", "/api/user/activity", user="bob")[1]
+        self.assertEqual({p["title"] for p in activity["ratings"] + activity["comments"]}, {"Breaking Bad"})
+
+    def test_my_own_posts_are_in_my_feed_but_not_my_saves(self):
+        db.add_to_watchlist({"tmdb_id": 1, "type": "movie", "title": "T"}, "ann")
+        db.add_comment("ann", 7002, "hello", media_type="movie")
+        self.assertEqual([p["kind"] for p in self.feed("ann")], ["commented"])
+
+    def test_replies_are_counted_not_listed(self):
+        db.add_comment("bob", 7002, "hello", media_type="movie")
+        post = self.feed("ann")[0]
+        self.call("POST", "/api/comments", {"tmdb_id": 7002, "media_type": "movie", "content": "hi", "parent_id": post["id"]}, "ann")
+        self.assertEqual([(p["text"], p["replies"]) for p in self.feed("ann")], [("hello", 1)])
+
+    def test_likes(self):
+        db.add_rating("bob", 7003, 4, "good", media_type="movie")
+        post = self.feed("ann")[0]
+        like = {"kind": "rated", "id": post["id"], "on": True}
+        for _ in range(2):
+            self.assertEqual(self.call("POST", "/api/like", like, "ann")[0], 200)
+        self.assertEqual([(p["likes"], p["liked"]) for p in self.feed("ann") + self.feed("bob")], [(1, True), (1, False)])
+        db.add_rating("bob", 7003, 5, "better", media_type="movie")
+        self.assertEqual(self.feed("ann")[0]["likes"], 1)
+        self.call("POST", "/api/like", {**like, "on": False}, "ann")
+        self.call("POST", "/api/like", like, "ann")
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(self.call("GET", "/api/notifications", user="bob")[1]["items"][0]["url"], "/?title=movie-7003")
+
+    def test_liking_my_own_post_or_a_missing_one(self):
+        db.add_comment("ann", 7002, "hello", media_type="movie")
+        self.call("POST", "/api/like", {"kind": "commented", "id": self.feed("ann")[0]["id"], "on": True}, "ann")
+        self.send.assert_not_called()
+        self.assertEqual(self.call("POST", "/api/like", {"kind": "commented", "id": 999, "on": True}, "ann")[0], 404)
+        for bad in ({"kind": "users", "id": 1}, {"kind": "commented", "id": "x"}, {"kind": [], "id": 1}):
+            self.assertEqual(self.call("POST", "/api/like", {**bad, "on": True}, "ann")[0], 400)
+
+    def test_a_titles_posts_come_from_everyone_and_only_that_title(self):
+        db.add_comment("cat", 7001, "show", media_type="tv")
+        db.add_comment("cat", 7001, "film with the same number", media_type="movie")
+        posts = self.call("GET", "/api/posts?tmdb_id=7001&type=tv", user="ann")[1]
+        self.assertEqual([p["text"] for p in posts], ["show"])
 
 
 class AppFilesTest(ServerTestCase):

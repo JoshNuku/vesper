@@ -32,3 +32,14 @@ Circle (the community app) is organised around a home feed and a notifications t
 ## Not included
 
 A native app, group spaces, direct messages, background sync.
+
+## Update: social-style feed (same day)
+
+Asked for: "very simple to use, design it like Twitter" and "movie detail page too cluttered".
+
+- One 620px column everywhere. Menu on the left on a computer, along the bottom on a phone.
+- Home is a feed of posts by you and your friends. A post is a comment or a rating, about one title. One "Post" box replaces the separate rating and comment boxes.
+- Posts can be liked. Comments can be replied to in place. A like notifies the author once, however often it is toggled.
+- Ratings and comments now record whether they are about a film or a show, because TMDB numbers overlap. Older posts are matched to a saved title, then to TMDB.
+- A title's page shows poster, facts, next date, Save / Post / Remind me, description, where to watch and posts. Genres, release dates, seasons and cast are under "More details".
+- "You might like" moved from Home to Discover.

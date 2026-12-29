@@ -21,11 +21,6 @@ function timeAgo(iso, now = new Date()) {
   return days < 30 ? say(days, 'day') : new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function feedLine({ kind, titles }) {
-  const what = titles.length === 1 ? titles[0].title : `${titles.length} titles`;
-  return `${{ saved: 'saved', rated: 'rated', commented: 'commented on' }[kind]} ${what}`;
-}
-
 /* Links in notifications look like /?title=tv-12 or /?tab=friends. */
 function placeFromUrl(url) {
   if (!/^\/(\?|$)/.test(url || '')) return null;
@@ -226,5 +221,5 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { pushState, timeAgo, feedLine, placeFromUrl };
+  module.exports = { pushState, timeAgo, placeFromUrl };
 }

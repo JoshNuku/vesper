@@ -48,3 +48,29 @@ test('watchCountries always includes the chosen and home countries, sorted by na
   assert.deepEqual(t.watchCountries(details, ['US', 'GH']).map(c => c.code), ['GH', 'GB', 'US']);
   assert.equal(t.watchCountries(details, ['US', 'GH'])[0].name, 'Ghana');
 });
+
+test('titleFacts keeps to what is known', () => {
+  assert.deepEqual(t.titleFacts({ release_date: '1999-03-30', runtime: 136, vote_average: 8.23 }, 'movie'), ['1999', 'Movie', '2h 16m', '★ 8.2']);
+  assert.deepEqual(t.titleFacts({ first_air_date: '2008-01-20', number_of_seasons: 1 }, 'tv'), ['2008', 'TV show', '1 season']);
+  assert.deepEqual(t.titleFacts({ runtime: 45, vote_average: 0 }, 'movie'), ['Movie', '45m']);
+  assert.deepEqual(t.titleFacts({}, 'movie'), ['Movie']);
+});
+
+const film = { release_dates: { results: [
+  { iso_3166_1: 'US', release_dates: [{ type: 3, release_date: '2026-12-01T00:00:00.000Z' }, { type: 4, release_date: '2027-01-05T00:00:00.000Z' }] },
+  { iso_3166_1: 'GB', release_dates: [{ type: 2, release_date: '2026-12-10T00:00:00.000Z' }] }
+] } };
+
+test('releaseDates uses the chosen country, then the US, then any', () => {
+  assert.deepEqual(t.releaseDates(film, 'GB'), { country: 'GB', dates: [{ label: 'In cinemas', date: '2026-12-10' }] });
+  assert.equal(t.releaseDates(film, 'GH').country, 'US');
+  assert.deepEqual(t.releaseDates(film, 'US').dates.map(d => d.label), ['In cinemas', 'Digital']);
+  assert.deepEqual(t.releaseDates({}, 'US'), { country: null, dates: [] });
+});
+
+test('nextRelease is the next episode or the next date still ahead', () => {
+  assert.deepEqual(t.nextRelease(film, 'US', '2026-12-29'), { label: 'Digital', date: '2027-01-05' });
+  assert.equal(t.nextRelease(film, 'GB', '2026-12-29'), null);
+  assert.deepEqual(t.nextRelease({ next_episode_to_air: { season_number: 2, episode_number: 3, air_date: '2027-01-01' } }, 'US', '2026-12-29'), { label: 'Season 2, episode 3', date: '2027-01-01' });
+  assert.equal(t.nextRelease({ next_episode_to_air: { season_number: 2, episode_number: 3, air_date: null } }, 'US', '2026-12-29'), null);
+});

@@ -14,7 +14,7 @@ def group(events, limit=20):
         if len(entries) == limit:
             break
         entries.append({
-            "kind": e["kind"], "at": e["at"], "score": e["score"], "text": e["text"], "titles": [title],
+            **{k: e[k] for k in ("kind", "id", "at", "score", "text", "likes", "liked", "replies")}, "titles": [title],
             "user": {"uid": e["uid"], "display_name": e["display_name"], "photo_url": e["photo_url"]},
         })
     return entries

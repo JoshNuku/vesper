@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { pushState, timeAgo, feedLine, placeFromUrl } = createRequire(import.meta.url)('../../web/notify.js');
+const { pushState, timeAgo, placeFromUrl } = createRequire(import.meta.url)('../../web/notify.js');
 
 const phone = { supported: true, isIos: false, installed: false, permission: 'default', subscribed: false };
 
@@ -25,14 +25,6 @@ test('timeAgo', () => {
   assert.equal(ago('2026-12-28T11:00:00Z'), 'Yesterday');
   assert.equal(ago('2026-12-24T12:00:00Z'), '5 days ago');
   assert.equal(ago('nonsense'), '');
-});
-
-test('feedLine', () => {
-  const titles = [{ title: 'Heat' }, { title: 'Alien' }];
-  assert.equal(feedLine({ kind: 'saved', titles }), 'saved 2 titles');
-  assert.equal(feedLine({ kind: 'saved', titles: titles.slice(1) }), 'saved Alien');
-  assert.equal(feedLine({ kind: 'rated', titles: titles.slice(1) }), 'rated Alien');
-  assert.equal(feedLine({ kind: 'commented', titles: titles.slice(1) }), 'commented on Alien');
 });
 
 test('placeFromUrl opens only places inside Vesper', () => {

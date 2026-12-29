@@ -404,6 +404,15 @@ def init_db():
             );
         """)
 
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS likes (
+                user_id VARCHAR(128) NOT NULL,
+                kind VARCHAR(16) NOT NULL,
+                post_id INTEGER NOT NULL,
+                PRIMARY KEY (kind, post_id, user_id)
+            );
+        """)
+
         # Values the app makes for itself, such as its push signing key
         cursor.execute("CREATE TABLE IF NOT EXISTS app_settings (name VARCHAR(64) PRIMARY KEY, value TEXT NOT NULL);")
 
@@ -416,6 +425,14 @@ def init_db():
             print("[DB NOTICE] Index setup notice:", e)
 
         conn.commit()
+
+        # Films and shows can share a number, so posts record which one they're about
+        for table in ("ratings", "comments"):
+            try:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN media_type VARCHAR(10);")
+                conn.commit()
+            except Exception:
+                conn.rollback()  # already there
 
         # Migrate old mediatracker- ntfy topics to vesper-
         try:
@@ -753,36 +770,16 @@ def manage_connection(requester_id, receiver_id, action="request"):
         print("[DB ERROR] manage_connection failed:", e)
         return False
 
-def add_rating(user_id, tmdb_id, score, review=""):
-    db_url = get_db_url()
+def add_rating(user_id, tmdb_id, score, review="", media_type=None):
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        score = float(score)
-        if db_url:
-            try:
-                cursor.execute("""
-                    INSERT INTO ratings (user_id, tmdb_id, score, review)
-                    VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (user_id, tmdb_id) DO UPDATE SET score = EXCLUDED.score, review = EXCLUDED.review, updated_at = CURRENT_TIMESTAMP;
-                """, (user_id, int(tmdb_id), score, review))
-            except Exception:
-                conn.rollback()
-                cursor.execute("DELETE FROM ratings WHERE user_id = %s AND tmdb_id = %s;", (user_id, int(tmdb_id)))
-                cursor.execute("""
-                    INSERT INTO ratings (user_id, tmdb_id, score, review)
-                    VALUES (%s, %s, %s, %s);
-                """, (user_id, int(tmdb_id), score, review))
-        else:
-            cursor.execute("""
-                INSERT OR REPLACE INTO ratings (user_id, tmdb_id, score, review)
-                VALUES (?, ?, ?, ?);
-            """, (user_id, int(tmdb_id), score, review))
-        conn.commit()
-        conn.close()
+        _query("""
+            INSERT INTO ratings (user_id, tmdb_id, score, review, media_type) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (user_id, tmdb_id) DO UPDATE SET score = excluded.score, review = excluded.review,
+                media_type = COALESCE(excluded.media_type, ratings.media_type), updated_at = CURRENT_TIMESTAMP;
+        """, (user_id, int(tmdb_id), float(score), review, media_type))
         return True
     except Exception as e:
-        print("[DB ERROR] add_rating failed:", e)
+        print("[DB ERROR] add_rating failed:", type(e).__name__)
         return False
 
 def get_ratings(tmdb_id=None, user_id=None):
@@ -790,7 +787,7 @@ def get_ratings(tmdb_id=None, user_id=None):
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        sql = "SELECT r.id, r.user_id, r.tmdb_id, r.score, r.review, r.updated_at, u.display_name, u.photo_url FROM ratings r LEFT JOIN users u ON r.user_id = u.uid"
+        sql = "SELECT r.id, r.user_id, r.tmdb_id, r.score, r.review, r.updated_at, u.display_name, u.photo_url, r.media_type FROM ratings r LEFT JOIN users u ON r.user_id = u.uid"
         params = []
         where = []
         if tmdb_id:
@@ -811,14 +808,14 @@ def get_ratings(tmdb_id=None, user_id=None):
                     "id": r["id"], "user_id": r["user_id"], "tmdb_id": r["tmdb_id"],
                     "score": clean_float(r["score"]), "review": r["review"],
                     "updated_at": str(r["updated_at"]), "user_name": r["display_name"] or "User",
-                    "user_photo": r["photo_url"]
+                    "user_photo": r["photo_url"], "type": r["media_type"]
                 })
             else:
                 ratings.append({
                     "id": r[0], "user_id": r[1], "tmdb_id": r[2],
                     "score": clean_float(r[3]), "review": r[4],
                     "updated_at": str(r[5]), "user_name": r[6] or "User",
-                    "user_photo": r[7]
+                    "user_photo": r[7], "type": r[8]
                 })
         conn.close()
         return ratings
@@ -859,27 +856,14 @@ def delete_comment(comment_id, user_id):
         print("[DB ERROR] delete_comment failed:", e)
         return False
 
-def add_comment(user_id, tmdb_id, content, target_user_id=None, parent_id=None):
-    db_url = get_db_url()
+def add_comment(user_id, tmdb_id, content, target_user_id=None, parent_id=None, media_type=None):
+    parent = int(parent_id) if str(parent_id).isdigit() else None
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        parent_id_val = int(parent_id) if parent_id is not None and str(parent_id).isdigit() else None
-        if db_url:
-            cursor.execute("""
-                INSERT INTO comments (user_id, tmdb_id, target_user_id, parent_id, content)
-                VALUES (%s, %s, %s, %s, %s);
-            """, (user_id, int(tmdb_id), target_user_id, parent_id_val, content))
-        else:
-            cursor.execute("""
-                INSERT INTO comments (user_id, tmdb_id, target_user_id, parent_id, content)
-                VALUES (?, ?, ?, ?, ?);
-            """, (user_id, int(tmdb_id), target_user_id, parent_id_val, content))
-        conn.commit()
-        conn.close()
+        _query("INSERT INTO comments (user_id, tmdb_id, target_user_id, parent_id, content, media_type) VALUES (?, ?, ?, ?, ?, ?);",
+               (user_id, int(tmdb_id), target_user_id, parent, content, media_type))
         return True
     except Exception as e:
-        print("[DB ERROR] add_comment failed:", e)
+        print("[DB ERROR] add_comment failed:", type(e).__name__)
         return False
 
 def get_comment(comment_id):
@@ -907,7 +891,7 @@ def get_comments(tmdb_id=None, target_user_id=None, user_id=None):
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        sql = "SELECT c.id, c.user_id, c.tmdb_id, c.target_user_id, c.parent_id, c.content, c.created_at, u.display_name, u.photo_url FROM comments c LEFT JOIN users u ON c.user_id = u.uid"
+        sql = "SELECT c.id, c.user_id, c.tmdb_id, c.target_user_id, c.parent_id, c.content, c.created_at, u.display_name, u.photo_url, c.media_type FROM comments c LEFT JOIN users u ON c.user_id = u.uid"
         params = []
         where = []
         if tmdb_id:
@@ -931,15 +915,15 @@ def get_comments(tmdb_id=None, target_user_id=None, user_id=None):
                     "id": r["id"], "user_id": r["user_id"], "tmdb_id": r["tmdb_id"],
                     "target_user_id": r["target_user_id"], "parent_id": r["parent_id"],
                     "content": r["content"],
-                    "created_at": str(r["created_at"]), "user_name": r["display_name"] or "User",
-                    "user_photo": r["photo_url"]
+                    "created_at": utc_for_api(r["created_at"]), "user_name": r["display_name"] or "User",
+                    "user_photo": r["photo_url"], "type": r["media_type"]
                 })
             else:
                 comments.append({
                     "id": r[0], "user_id": r[1], "tmdb_id": r[2],
                     "target_user_id": r[3], "parent_id": r[4], "content": r[5],
-                    "created_at": str(r[6]), "user_name": r[7] or "User",
-                    "user_photo": r[8]
+                    "created_at": utc_for_api(r[6]), "user_name": r[7] or "User",
+                    "user_photo": r[8], "type": r[9]
                 })
         conn.close()
         return comments
@@ -981,14 +965,14 @@ def get_user_activity(user_id):
         
     for r in ratings:
         t_id = int(r["tmdb_id"])
-        if t_id in w_map:
+        if t_id in w_map and r["type"] in (None, w_map[t_id]["type"]):
             r["title"] = w_map[t_id]["title"]
             r["poster_path"] = w_map[t_id]["poster_path"]
             r["type"] = w_map[t_id]["type"]
             
     for c in comments:
         t_id = int(c["tmdb_id"])
-        if t_id in w_map:
+        if t_id in w_map and c["type"] in (None, w_map[t_id]["type"]):
             c["title"] = w_map[t_id]["title"]
             c["poster_path"] = w_map[t_id]["poster_path"]
             c["type"] = w_map[t_id]["type"]
@@ -1238,30 +1222,54 @@ def get_notifications(user_id):
 def mark_notifications_read(user_id, up_to):
     _query("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND id <= ?;", (user_id, up_to))
 
-def get_friend_events(user_id, limit=80):
-    """What this person's friends saved, rated and said, newest first."""
-    rows = _query("""
-        WITH friends AS (
-            SELECT DISTINCT CASE WHEN requester_id = ? THEN receiver_id ELSE requester_id END AS uid
-            FROM connections WHERE requester_id = ? OR receiver_id = ?
-        ), events AS (
-            SELECT 'saved' AS kind, user_id, tmdb_id, type, title, poster_path,
+POST_TABLES = {"rated": "ratings", "commented": "comments"}
+
+def get_post(kind, post_id):
+    rows = _query(f"SELECT user_id, tmdb_id, media_type FROM {POST_TABLES[kind]} WHERE id = ?;", (post_id,), fetch=True)
+    return dict(zip(("user_id", "tmdb_id", "type"), rows[0])) if rows else None
+
+def set_like(user_id, kind, post_id, on):
+    if on:
+        _query("INSERT INTO likes (user_id, kind, post_id) VALUES (?, ?, ?) ON CONFLICT (kind, post_id, user_id) DO NOTHING;",
+               (user_id, kind, post_id))
+    else:
+        _query("DELETE FROM likes WHERE user_id = ? AND kind = ? AND post_id = ?;", (user_id, kind, post_id))
+
+def get_events(viewer, title=None, limit=80):
+    """Posts newest first. With no title: what the viewer and their friends posted
+    and what friends saved. With (tmdb_id, type): everyone's posts about that title."""
+    if title:
+        where, params = "e.kind <> 'saved' AND e.tmdb_id = ? AND (e.type = ? OR e.type IS NULL)", tuple(title)
+    else:
+        where = """((e.kind <> 'saved' AND e.user_id = ?) OR e.user_id IN (
+            SELECT CASE WHEN requester_id = ? THEN receiver_id ELSE requester_id END
+            FROM connections WHERE requester_id = ? OR receiver_id = ?))"""
+        params = (viewer,) * 4
+    saved_type = "(SELECT MIN(w.type) FROM watchlist w WHERE w.tmdb_id = p.tmdb_id)"
+    rows = _query(f"""
+        WITH events AS (
+            SELECT 'saved' AS kind, 0 AS id, user_id, tmdb_id, type, title, poster_path,
                    CAST(NULL AS NUMERIC) AS score, CAST(NULL AS TEXT) AS note, added_at AS happened_at FROM watchlist
             UNION ALL
-            SELECT 'rated', user_id, tmdb_id, CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
-                   score, review, updated_at FROM ratings
+            SELECT 'rated', p.id, p.user_id, p.tmdb_id, COALESCE(p.media_type, {saved_type}), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+                   p.score, p.review, p.updated_at FROM ratings p
             UNION ALL
-            SELECT 'commented', user_id, tmdb_id, CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
-                   CAST(NULL AS NUMERIC), content, created_at FROM comments
+            SELECT 'commented', p.id, p.user_id, p.tmdb_id, COALESCE(p.media_type, {saved_type}), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+                   CAST(NULL AS NUMERIC), p.content, p.created_at FROM comments p WHERE p.parent_id IS NULL
         )
-        SELECT e.kind, u.uid, u.display_name, u.photo_url, e.tmdb_id, e.type, e.title, e.poster_path, e.score, e.note, e.happened_at
-        FROM events e JOIN friends f ON f.uid = e.user_id JOIN users u ON u.uid = e.user_id
-        WHERE e.happened_at IS NOT NULL
-        ORDER BY e.happened_at DESC LIMIT ?;
-    """, (user_id, user_id, user_id, limit), fetch=True)
-    keys = ("kind", "uid", "display_name", "photo_url", "tmdb_id", "type", "title", "poster_path", "score", "text", "at")
+        SELECT e.kind, e.id, u.uid, u.display_name, u.photo_url, e.tmdb_id, e.type, e.title, e.poster_path, e.score, e.note, e.happened_at,
+               (SELECT COUNT(*) FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id),
+               (SELECT COUNT(*) FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id AND l.user_id = ?),
+               (SELECT COUNT(*) FROM comments r WHERE e.kind = 'commented' AND r.parent_id = e.id)
+        FROM events e JOIN users u ON u.uid = e.user_id
+        WHERE e.happened_at IS NOT NULL AND {where}
+        ORDER BY e.happened_at DESC, e.id DESC LIMIT ?;
+    """, (viewer, *params, limit), fetch=True)
+    keys = ("kind", "id", "uid", "display_name", "photo_url", "tmdb_id", "type", "title", "poster_path", "score", "text", "at",
+            "likes", "liked", "replies")
     events = [dict(zip(keys, r)) for r in rows]
     for e in events:
         e["score"] = clean_float(e["score"])
         e["at"] = utc_for_api(e["at"])
+        e["liked"] = bool(e["liked"])
     return events

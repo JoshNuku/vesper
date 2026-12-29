@@ -36,7 +36,7 @@ from db import (  # noqa: E402
     add_comment, get_comments, get_comment, delete_comment, get_user_activity,
     add_custom_reminder, update_custom_reminder, get_user_reminders, get_due_reminders,
     mark_reminder_sent, delete_custom_reminder, claim_alert, release_alert,
-    save_subscription, delete_subscription, get_notifications, mark_notifications_read, get_friend_events,
+    save_subscription, delete_subscription, get_notifications, mark_notifications_read, get_events, get_post, set_like,
 )
 
 PORT = int(os.getenv("PORT", 8000))
@@ -67,23 +67,19 @@ def tmdb_get(path, **params):
     return response.json()
 
 
-def get_media_brief(tmdb_id, media_type="movie"):
-    t_id = int(tmdb_id)
-    if t_id in _TMDB_CACHE:
-        return _TMDB_CACHE[t_id]
-    for mtype in dict.fromkeys([media_type, "movie", "tv"]):
-        try:
-            data = tmdb_get(f"{mtype}/{t_id}")
-        except Exception:
-            continue
-        info = {
-            "title": data.get('title') or data.get('name') or "Media Title",
-            "poster_path": data.get('poster_path'),
-            "type": mtype,
-        }
-        _TMDB_CACHE[t_id] = info
-        return info
-    return {"title": f"Media #{t_id}", "poster_path": None, "type": media_type}
+def get_media_brief(tmdb_id, media_type=None):
+    """Title and poster. Posts from before we recorded the type try film, then show."""
+    for kind in [media_type] if media_type in ('movie', 'tv') else ['movie', 'tv']:
+        key = (kind, int(tmdb_id))
+        if key not in _TMDB_CACHE:
+            try:
+                data = tmdb_get(f"{kind}/{key[1]}")
+            except Exception:
+                continue
+            _TMDB_CACHE[key] = {"title": data.get('title') or data.get('name') or "Untitled",
+                                "poster_path": data.get('poster_path'), "type": kind}
+        return dict(_TMDB_CACHE[key])
+    return {"title": "Untitled", "poster_path": None, "type": media_type or 'movie'}
 
 
 def display_name(user, fallback="Someone"):
@@ -100,6 +96,10 @@ def require_id(value, name):
     if not re.fullmatch(r"\d{1,12}", str(value if value is not None else '')):
         raise HttpError(400, f"Missing or invalid {name}.")
     return int(value)
+
+
+def optional_media_type(value):
+    return value if value in ('movie', 'tv') else None
 
 
 def require_media_type(value):
@@ -356,7 +356,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             raise HttpError(400, "Missing score.")
         if not 0 < score <= 5:
             raise HttpError(400, "Score must be between 1 and 5.")
-        if not add_rating(me['uid'], tmdb_id, body['score'], body.get('review', '')):
+        if not add_rating(me['uid'], tmdb_id, body['score'], str(body.get('review') or ''),
+                          media_type=optional_media_type(body.get('media_type'))):
             raise HttpError(500, "Could not save your rating.")
         return {"status": "success"}
 
@@ -370,7 +371,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
         content = str(require(body.get('content'), "Missing content."))
         target_id, parent_id = body.get('target_user_id'), body.get('parent_id')
-        if not add_comment(me['uid'], tmdb_id, content, target_user_id=target_id, parent_id=parent_id):
+        if not add_comment(me['uid'], tmdb_id, content, target_user_id=target_id, parent_id=parent_id,
+                           media_type=optional_media_type(body.get('media_type'))):
             raise HttpError(500, "Could not post your comment.")
 
         recipient = None
@@ -381,9 +383,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         elif target_id and target_id != me['uid'] and can_view_watchlist(me['uid'], target_id):
             recipient, verb = target_id, f"On {body.get('media_title') or 'a title'}"
         if recipient:
-            media_type = body.get('media_type')
-            if media_type not in ('movie', 'tv'):
-                media_type = get_media_brief(tmdb_id)['type']
+            media_type = optional_media_type(body.get('media_type')) or get_media_brief(tmdb_id)['type']
             alerts.deliver(recipient, display_name(get_user(me['uid'])), f"{verb}: \"{content[:80]}\"",
                            url=alerts.title_path(media_type, tmdb_id), tags="speech_balloon")
         return {"status": "success"}
@@ -392,16 +392,38 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
 
     def friends_feed(self, me, q):
-        entries = feed.group(get_friend_events(me['uid']))
+        return self._with_titles(feed.group(get_events(me['uid'])))
+
+    def title_posts(self, me, q):
+        title = require_id(q.get('tmdb_id'), 'tmdb_id'), require_media_type(q.get('type'))
+        return feed.group(get_events(me['uid'], title), limit=80)
+
+    def _with_titles(self, entries):
         for title in (t for entry in entries for t in entry['titles'] if not t['title']):
-            title.update(get_media_brief(title['tmdb_id']))
+            title.update(get_media_brief(title['tmdb_id'], title['type']))
         return entries
+
+    def like(self, me, body):
+        kind, post_id = body.get('kind'), require_id(body.get('id'), 'id')
+        if kind not in ('rated', 'commented'):
+            raise HttpError(400, "Unknown kind of post.")
+        post = get_post(kind, post_id)
+        if not post:
+            raise HttpError(404, "That post is gone.")
+        on = bool(body.get('on'))
+        set_like(me['uid'], kind, post_id, on)
+        # Liking, unliking and liking again tells them only once
+        if on and post['user_id'] != me['uid'] and claim_alert(post['user_id'], f"like:{kind}:{post_id}:{me['uid']}"):
+            brief = get_media_brief(post['tmdb_id'], post['type'])
+            alerts.deliver(post['user_id'], display_name(get_user(me['uid'])), f"Liked your post about {brief['title']}",
+                           url=alerts.title_path(brief['type'], post['tmdb_id']), tags="heart")
+        return {"status": "success"}
 
     def activity(self, me, q):
         activity = get_user_activity(me['uid'])
         for entry in activity['ratings'] + activity['comments']:
             if not entry.get('title') or not entry.get('poster_path'):
-                brief = get_media_brief(entry['tmdb_id'], entry.get('type') or 'movie')
+                brief = get_media_brief(entry['tmdb_id'], entry.get('type'))
                 for key in ('title', 'poster_path', 'type'):
                     entry[key] = entry.get(key) or brief[key]
         return activity
@@ -455,6 +477,7 @@ GET_ROUTES = {
     '/api/connections': (CustomHandler.connections, False),
     '/api/watchlist': (CustomHandler.watchlist, False),
     '/api/feed': (CustomHandler.friends_feed, False),
+    '/api/posts': (CustomHandler.title_posts, False),
     '/api/notifications': (CustomHandler.inbox, False),
     '/api/push/key': (CustomHandler.push_key, False),
     '/api/upcoming': (CustomHandler.upcoming, False),
@@ -466,6 +489,7 @@ GET_ROUTES = {
 POST_ROUTES = {
     '/api/user/sync': (CustomHandler.sync_user, False),
     '/api/user/settings': (CustomHandler.settings, False),
+    '/api/like': (CustomHandler.like, False),
     '/api/notifications/read': (CustomHandler.read_inbox, False),
     '/api/push/subscribe': (CustomHandler.subscribe, False),
     '/api/push/unsubscribe': (CustomHandler.unsubscribe, False),

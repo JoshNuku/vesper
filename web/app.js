@@ -2,7 +2,6 @@
 let watchlist = [];
 let currentUser = null;
 let activeTab = 'home';
-let currentSelectedFriend = null;
 let upcomingTitles = [];
 let linkedPlace = placeFromUrl('/' + location.search);
 let isOffline = false;
@@ -543,11 +542,11 @@ function renderActivity() {
     }))],
     ['Ratings', (userActivityData.ratings || []).map(r => ({
       id: r.tmdb_id, type: r.type, title: r.title, poster: r.poster_path,
-      main: `${renderStarRating(r.score)} ${escapeHtml(r.score)}/5`, quote: r.review, remove: actionAttrs('deleteUserRating', r.id, r.tmdb_id), removeLabel: 'Delete rating'
+      main: `${renderStarRating(r.score)} ${escapeHtml(r.score)}/5`, quote: r.review, remove: actionAttrs('deleteUserRating', r.id), removeLabel: 'Delete rating'
     }))],
     ['Comments', (userActivityData.comments || []).map(r => ({
       id: r.tmdb_id, type: r.type, title: r.title, poster: r.poster_path,
-      main: '', quote: r.content, remove: actionAttrs('deleteUserComment', r.id, r.tmdb_id), removeLabel: 'Delete comment'
+      main: '', quote: r.content, remove: actionAttrs('deleteUserComment', r.id), removeLabel: 'Delete comment'
     }))]
   ].filter(([, rows]) => rows.length > 0);
 
@@ -665,20 +664,22 @@ async function loadDiscoverCategory(category = 'trending') {
   if (searchInput) searchInput.value = '';
 
   const titles = {
-    'trending': 'Trending This Week',
-    'popular_movies': 'Popular Movies',
-    'popular_tv': 'Popular TV Series',
-    'upcoming': 'Upcoming Releases',
-    'now_playing': 'Now In Theaters'
+    'trending': 'Trending this week',
+    'popular_movies': 'Popular movies',
+    'popular_tv': 'Popular TV',
+    'upcoming': 'Upcoming',
+    'now_playing': 'In theaters now'
   };
 
   if (sectionTitle) {
     sectionTitle.innerText = titles[category] || 'Discover';
   }
 
-  document.querySelectorAll('.discover-pill').forEach(pill => pill.classList.remove('active'));
+  document.querySelectorAll('#searchTab .discover-pill').forEach(pill => pill.classList.remove('active'));
   const activePill = document.getElementById(`pill-${category}`);
   if (activePill) activePill.classList.add('active');
+  document.getElementById('suggestionsSection').hidden = true;
+  if (category === 'trending') loadSuggestions();
 
   if (!resultsContainer) return;
   resultsContainer.innerHTML = `
@@ -743,8 +744,9 @@ async function searchMedia() {
     return;
   }
 
-  document.querySelectorAll('.discover-pill').forEach(pill => pill.classList.remove('active'));
-  if (sectionTitle) sectionTitle.innerText = `Search Results for "${query}"`;
+  document.querySelectorAll('#searchTab .discover-pill').forEach(pill => pill.classList.remove('active'));
+  document.getElementById('suggestionsSection').hidden = true;
+  if (sectionTitle) sectionTitle.innerText = `Results for "${query}"`;
 
   resultsContainer.innerHTML = `
     <div class="loading-box">
@@ -873,292 +875,84 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
   }
 }
 
-async function renderDetailsPage(details, id, mediaType) {
-  const pageContent = document.getElementById('detailsPageContent');
+const longDate = (date) => new Date(`${date}T00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+function renderDetailsPage(details, id, mediaType) {
   const title = details.title || details.name || 'Untitled';
-  const tagline = details.tagline || '';
-  const overview = details.overview || 'No description available.';
-  const posterPath = details.poster_path || '';
-  const posterUrl = tmdbImage(posterPath, 'w500');
-  const backdropPath = details.backdrop_path || '';
-  const backdropUrl = tmdbImage(backdropPath, 'w1280') || posterUrl;
-  const rating = details.vote_average ? parseFloat(details.vote_average).toFixed(1) : '';
-  const voteCount = details.vote_count ? details.vote_count.toLocaleString() : '';
-  const releaseDate = String(details.release_date || details.first_air_date || details.release_year || 'Unknown');
-  const genres = details.genres ? details.genres.map(g => g.name) : [];
-  const status = details.status || 'N/A';
-  const runtime = details.runtime ? `${details.runtime} mins` : (details.number_of_seasons ? `${details.number_of_seasons} Season(s)` : 'N/A');
-  const createdBy = (details.created_by && details.created_by.length > 0) ? details.created_by.map(c => c.name).join(', ') : 'N/A';
+  const poster = tmdbImage(details.poster_path, 'w500');
+  const today = new Date().toLocaleDateString('en-CA');
+  const next = nextRelease(details, watchCountry(), today);
+  const reminder = (userReminders || []).find(r => parseInt(r.tmdb_id) === parseInt(id));
 
-  // Parse theatrical, digital & physical release dates from TMDB release_dates
-  let theatricalDate = '';
-  let digitalDate = '';
-  let physicalDate = '';
-  if (details.release_dates && details.release_dates.results) {
-    const usRelease = details.release_dates.results.find(r => r.iso_3166_1 === 'US')
-      || details.release_dates.results[0];
-    if (usRelease && usRelease.release_dates) {
-      // TMDB types: 1=Premiere, 2=Theatrical (limited), 3=Theatrical, 4=Digital, 5=Physical, 6=TV
-      const theatrical = usRelease.release_dates.find(d => d.type === 3)
-        || usRelease.release_dates.find(d => d.type === 2);
-      const digital = usRelease.release_dates.find(d => d.type === 4);
-      const physical = usRelease.release_dates.find(d => d.type === 5);
-      if (theatrical) theatricalDate = theatrical.release_date.substring(0, 10);
-      if (digital) digitalDate = digital.release_date.substring(0, 10);
-      if (physical) physicalDate = physical.release_date.substring(0, 10);
-    }
-  }
-
-  // Build Release Dates Breakdown section (only for movies)
-  const releaseDatesHTML = (mediaType === 'movie') ? `
-    <div class="details-section-header"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:text-bottom;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Release Dates Breakdown</div>
-    <div class="schedule-list">
-      <div class="schedule-row-item">
-        <div class="schedule-row-label">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H9l2 4H8L6 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>
-          Cinema / Theatrical Release
-        </div>
-        <span class="schedule-date-pill">${theatricalDate || 'Not announced'}</span>
-      </div>
-      <div class="schedule-row-item">
-        <div class="schedule-row-label">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>
-          Digital / Streaming Release
-        </div>
-        <span class="schedule-date-pill">${digitalDate || 'Not announced'}</span>
-      </div>
-      <div class="schedule-row-item">
-        <div class="schedule-row-label">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z"/></svg>
-          Physical Disc Release
-        </div>
-        <span class="schedule-date-pill">${physicalDate || 'Not announced'}</span>
+  document.getElementById('detailsPageContent').innerHTML = `
+    <div class="title-top">
+      ${poster ? `<img src="${poster}" alt="" class="title-poster">` : ''}
+      <div>
+        <h2 class="title-heading">${escapeHtml(title)}</h2>
+        <p class="title-facts">${titleFacts(details, mediaType).map(f => `<span>${escapeHtml(f)}</span>`).join('')}</p>
+        ${next ? `<p class="title-next"><strong>${countdown(next.date)}</strong> ${escapeHtml(next.label)}</p>` : ''}
       </div>
     </div>
-  ` : '';
-
-
-  const nextEp = details.next_episode_to_air;
-  const lastEp = details.last_episode_to_air;
-
-  // Upcoming Release Notification Box
-  const notificationHTML = nextEp ? `
-    <div class="upcoming-release-box">
-      <div class="upcoming-release-title">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>
-        UPCOMING RELEASE NOTIFICATION
-      </div>
-      <div class="upcoming-release-text">
-        Season ${nextEp.season_number} Episode ${nextEp.episode_number} ("${escapeHtml(nextEp.name || '')}") is scheduled to air on <strong>${nextEp.air_date}</strong>.
-      </div>
+    <div class="title-actions">
+      <button type="button" class="g-btn" id="detailsSaveBtn" data-save-id="${Number(id)}" data-save-text="1"></button>
+      <button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>Post</button>
+      ${reminder ? '' : `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', id, title, mediaType, details.poster_path || '')}>Remind me</button>`}
     </div>
-  ` : '';
-
-  // Season & Release Schedule Rows
-  let scheduleRowsHTML = '';
-  if (nextEp) {
-    scheduleRowsHTML += `
-      <div class="schedule-row-item">
-        <div class="schedule-row-label">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>
-          Next Episode (Season ${nextEp.season_number} Ep ${nextEp.episode_number})
-        </div>
-        <span class="schedule-date-pill">${nextEp.air_date}</span>
-      </div>
-    `;
-  }
-  if (lastEp) {
-    scheduleRowsHTML += `
-      <div class="schedule-row-item">
-        <div class="schedule-row-label">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10z"/></svg>
-          Latest Aired (Season ${lastEp.season_number} Ep ${lastEp.episode_number})
-        </div>
-        <span class="schedule-date-pill">${lastEp.air_date}</span>
-      </div>
-    `;
-  }
-  if (details.seasons && details.seasons.length > 0) {
-    details.seasons.forEach(s => {
-      scheduleRowsHTML += `
-        <div class="schedule-row-item">
-          <div class="schedule-row-label">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>
-            ${escapeHtml(s.name)} (${s.episode_count || 0} episodes)
-          </div>
-          <span class="schedule-date-pill">${s.air_date || 'TBA'}</span>
-        </div>
-      `;
-    });
-  }
-
-  // Featured Cast Avatars (Screenshots 1, 2, 3)
-  const castList = (details.credits && details.credits.cast) ? details.credits.cast.slice(0, 10) : [];
-  const castHTML = castList.length > 0 ? `
-    <div class="details-section-header"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:text-bottom;"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>Featured Cast</div>
-    <div class="cast-avatar-row">
-      ${castList.map(c => `
-        <div class="cast-avatar-card">
-          <img src="${tmdbImage(c.profile_path, 'w185') || defaultAvatar(c.name)}" class="cast-avatar-img" alt="${escapeHtml(c.name)}">
-          <div class="cast-avatar-name">${escapeHtml(c.name)}</div>
-          <div class="cast-avatar-role">${escapeHtml(c.character || '')}</div>
-        </div>
-      `).join('')}
-    </div>
-  ` : '';
-
-  currentMediaTitle = title;
-
-  // Check if active watch reminder exists for this media
-  const existingReminder = (userReminders || []).find(r => parseInt(r.tmdb_id) === parseInt(id));
-  const reminderArgs = [id, title, mediaType, posterPath,
-    ...(existingReminder ? [existingReminder.id, existingReminder.remind_at, existingReminder.note] : [])];
-  let formattedReminderTime = '';
-  if (existingReminder) {
-    try {
-      const d = new Date(existingReminder.remind_at);
-      if (!isNaN(d.getTime())) {
-        formattedReminderTime = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ' at ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      } else {
-        formattedReminderTime = existingReminder.remind_at;
-      }
-    } catch (e) {
-      formattedReminderTime = existingReminder.remind_at;
-    }
-  }
-
-  const reminderCardHTML = existingReminder ? `
-    <div class="details-reminder-card">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
-        <div style="display:flex; align-items:center; gap:0.75rem; min-width:220px;">
-          <div class="details-reminder-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          </div>
-          <div>
-            <div style="font-weight:700; font-size:0.95rem; color:var(--g-text);">
-              Scheduled Watch Time: <span style="color:var(--g-blue);">${escapeHtml(formattedReminderTime)}</span>
-            </div>
-            ${existingReminder.note ? `<div style="font-size:0.85rem; color:var(--g-subtext); margin-top:0.2rem; font-style:italic;">"${escapeHtml(existingReminder.note)}"</div>` : '<div style="font-size:0.8rem; color:var(--g-subtext); margin-top:0.2rem;">Push notification alert will be sent automatically.</div>'}
-          </div>
-        </div>
-        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-          <button class="activity-pill-btn" ${actionAttrs('openGoogleCalendarReminderDirect', title, id, existingReminder.remind_at, existingReminder.note)} title="Sync / Add event to Google Calendar">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-            Google Calendar
-          </button>
-          <button class="activity-pill-btn" ${actionAttrs('openReminderModal', ...reminderArgs)} title="Edit reminder time">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-            Edit
-          </button>
-          <button class="activity-icon-btn" ${actionAttrs('deleteUserReminder', existingReminder.id, Number(id), mediaType)} title="Delete Reminder">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-  ` : '';
-
-  pageContent.innerHTML = `
-    <!-- Main Card Container Frame (Screenshots 1, 2, 3) -->
-    <div class="details-main-card">
-      
-      <!-- Top Card Header & Backdrop -->
-      <div class="details-card-header">
-        <div class="details-card-backdrop" style="${backdropUrl ? `background-image: url('${backdropUrl}');` : ''}"></div>
-        <div class="details-card-hero-info">
-          ${posterUrl ? `<img src="${posterUrl}" alt="${escapeHtml(title)}" class="details-card-poster">` : ''}
-          <div class="details-card-meta">
-            <h2 class="title-heading">${escapeHtml(title)}</h2>
-            ${tagline ? `<p class="title-tagline">"${escapeHtml(tagline)}"</p>` : ''}
-            <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
-              <span class="media-badge ${mediaType === 'tv' ? 'badge-tv' : 'badge-movie'}" style="position:static;">${mediaType === 'tv' ? 'TV SHOW' : 'MOVIE'}</span>
-              ${rating ? `<span style="background:#fbbc04; color:#000; font-weight:700; padding:0.2rem 0.55rem; border-radius:12px; font-size:0.85rem; display:inline-flex; align-items:center; gap:3px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>${rating}</span> ${voteCount ? `<span style="color:var(--g-subtext); font-size:0.8rem;">(${voteCount} votes)</span>` : ''}` : ''}
-              ${genres.map(g => `<span class="genre-chip">${escapeHtml(g)}</span>`).join('')}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Card Inner Body -->
-      <div class="details-card-body">
-        
-        <!-- Upcoming Release Notification -->
-        ${notificationHTML}
-
-        <!-- Overview Synopsis -->
-        <p style="font-size:1rem; line-height:1.65; color:var(--g-text); margin-bottom:1.75rem;">${escapeHtml(overview)}</p>
-
-        <!-- Scheduled Watch Reminder Banner (Placed right here above the Action Row) -->
-        ${reminderCardHTML}
-
-        <!-- Action Row Buttons -->
-        <div class="details-action-row" style="margin:1.5rem 0 1.5rem 0;">
-          <button class="g-btn" id="detailsSaveBtn" data-save-id="${id}" data-save-text="1"></button>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', ...reminderArgs)}>
-            ${existingReminder ? 'Change reminder' : 'Remind me'}
-          </button>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openRatingModal', id, title)}>Rate and review</button>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openCommentModal', id, title)}>Comment</button>
-        </div>
-
-        <section id="watchSection" class="watch-section" aria-labelledby="watchHeading"></section>
-
-        <!-- Release Dates Breakdown (Movies only) -->
-        ${releaseDatesHTML}
-
-        <!-- Season & Release Schedule -->
-        ${scheduleRowsHTML ? `
-          <div class="details-section-header"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:text-bottom;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Season & Release Schedule</div>
-          <div class="schedule-list">
-            ${scheduleRowsHTML}
-          </div>
-        ` : ''}
-
-        <!-- Featured Cast Gallery -->
-        ${castHTML}
-
-        <!-- Overview Details Box -->
-        <div class="details-section-header"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:text-bottom;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>Overview Details</div>
-        <div class="overview-details-box">
-          <div class="overview-details-grid">
-            <div class="overview-cell">
-              <label>RELEASE / FIRST AIR</label>
-              <div>${escapeHtml(releaseDate)}</div>
-            </div>
-            <div class="overview-cell">
-              <label>RUNTIME / FORMAT</label>
-              <div>${escapeHtml(runtime)}</div>
-            </div>
-            <div class="overview-cell">
-              <label>STATUS</label>
-              <div>${escapeHtml(status)}</div>
-            </div>
-            <div class="overview-cell">
-              <label>CREATED BY</label>
-              <div>${escapeHtml(createdBy)}</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Added Reviews & Comments Feed -->
-        <div class="comments-section" style="margin-top:2rem;">
-          <div class="details-section-header" style="margin-bottom:1rem;">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px; vertical-align:text-bottom;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Community Reviews & Comments
-          </div>
-          <div id="commentsFeed" class="comments-feed"></div>
-        </div>
-
-      </div>
-    </div>
+    ${reminder ? reminderLine(reminder, id, title, mediaType, details.poster_path || '') : ''}
+    ${details.overview ? `<p class="title-overview">${escapeHtml(details.overview)}</p>` : ''}
+    <section id="watchSection" class="watch-section" aria-labelledby="watchHeading"></section>
+    ${moreDetails(details, mediaType)}
+    <section aria-labelledby="titlePostsHeading">
+      <h3 id="titlePostsHeading" class="title-posts-heading">Posts</h3>
+      <div id="titlePosts"></div>
+    </section>
   `;
 
   document.getElementById('detailsSaveBtn').onclick = () => toggleSaved({
-    tmdb_id: parseInt(id), type: mediaType, title, poster_path: posterPath,
-    vote_average: details.vote_average, release_year: releaseDate === 'Unknown' ? '' : releaseDate, overview
+    tmdb_id: parseInt(id), type: mediaType, title, poster_path: details.poster_path || '',
+    vote_average: details.vote_average, release_year: details.release_date || details.first_air_date || details.release_year || '',
+    overview: details.overview || ''
   });
   updateSaveButtons();
   renderWatchSection(details);
-  loadCommentsAndRatings(id);
+  loadTitlePosts();
+}
+
+function reminderLine(reminder, id, title, mediaType, posterPath) {
+  const when = new Date(reminder.remind_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `
+    <div class="title-reminder">
+      <p><strong>Reminder set</strong> ${escapeHtml(when)}${reminder.note ? `<span>${escapeHtml(reminder.note)}</span>` : ''}</p>
+      <button type="button" class="link-btn" ${actionAttrs('openReminderModal', id, title, mediaType, posterPath, reminder.id, reminder.remind_at, reminder.note)}>Change</button>
+      <button type="button" class="link-btn" ${actionAttrs('openGoogleCalendarReminderDirect', title, id, reminder.remind_at, reminder.note)}>Add to calendar</button>
+      <button type="button" class="link-btn" ${actionAttrs('deleteUserReminder', reminder.id, Number(id), mediaType)}>Delete</button>
+    </div>`;
+}
+
+/* Everything that isn't needed to decide what to watch, closed until asked for. */
+function moreDetails(details, mediaType) {
+  const names = (list) => (list || []).map(item => item.name).join(', ');
+  const released = releaseDates(details, watchCountry());
+  const facts = [
+    ['Genres', names(details.genres)],
+    ['Created by', names(details.created_by)],
+    ['Status', details.status],
+    ...(mediaType === 'movie' ? released.dates.map(d => [`${d.label} (${released.country})`, longDate(d.date)]) : []),
+    ...(details.seasons || []).map(season => [season.name, `${season.episode_count || 0} episodes${season.air_date ? `, ${longDate(season.air_date)}` : ''}`])
+  ].filter(([, value]) => value);
+  const cast = ((details.credits && details.credits.cast) || []).slice(0, 10);
+  if (!facts.length && !cast.length) return '';
+  return `
+    <details class="more-details">
+      <summary>More details</summary>
+      <dl>${facts.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>
+      ${cast.length ? `<h4>Cast</h4><div class="cast-avatar-row">${cast.map(c => `
+        <div class="cast-avatar-card">
+          <img src="${tmdbImage(c.profile_path, 'w185') || defaultAvatar(c.name)}" class="cast-avatar-img" alt="" loading="lazy">
+          <div class="cast-avatar-name">${escapeHtml(c.name)}</div>
+          <div class="cast-avatar-role">${escapeHtml(c.character || '')}</div>
+        </div>`).join('')}</div>` : ''}
+    </details>`;
 }
 
 function watchCountry() {
@@ -1176,7 +970,7 @@ function renderWatchSection(details) {
   section.innerHTML = `
     <div class="watch-head">
       <h3 id="watchHeading">Where to watch</h3>
-      <label>Country
+      <label><span class="visually-hidden">Country</span>
         <select id="watchCountrySelect">
           ${countries.map(c => `<option value="${escapeHtml(c.code)}"${c.code === country ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
         </select>
@@ -1206,154 +1000,278 @@ function renderWatchSection(details) {
 }
 
 /* ==========================================================================
-   Rating & Review Modal Logic
+   Writing a post
    ========================================================================== */
-let currentRatingTmdbId = null;
-let currentCommentTmdbId = null;
-let currentReplyParentId = null;
-let currentMediaTitle = '';
-let selectedScore = 5;
+let draft = { title: null, score: 0 };
+let titleSearchTimer = null;
 
-const SCORE_LABELS = {
-  1: '1 / 5 — Terrible',
-  2: '2 / 5 — Poor',
-  3: '3 / 5 — Average',
-  4: '4 / 5 — Great',
-  5: '5 / 5 — Masterpiece'
-};
+/* title: { id, type, title, poster_path }, or nothing to let them pick one */
+function openComposer(title = null) {
+  if (!requireAuth('Please sign in with Google to post.')) return;
+  document.getElementById('postText').value = '';
+  document.getElementById('postSearch').value = '';
+  document.getElementById('postModal').style.display = 'flex';
+  setDraftScore(0);
+  setDraftTitle(title);
+}
 
-function previewRatingScore(score) {
-  const stars = document.querySelectorAll('#modalStarInput button');
-  stars.forEach((star, index) => {
-    if (index < score) star.classList.add('active');
-    else star.classList.remove('active');
+function closeComposer() {
+  document.getElementById('postModal').style.display = 'none';
+}
+
+function setDraftTitle(title) {
+  draft.title = title;
+  document.getElementById('postPick').hidden = Boolean(title);
+  document.getElementById('postTitle').hidden = !title;
+  document.getElementById('postResults').innerHTML = '';
+  if (title) {
+    const poster = tmdbImage(title.poster_path, 'w185');
+    document.getElementById('postTitle').innerHTML = `
+      ${poster ? `<img src="${poster}" alt="">` : ''}<strong>${escapeHtml(title.title)}</strong>
+      <button type="button" class="link-btn" ${actionAttrs('setDraftTitle', null)}>Change</button>`;
+  }
+  updateDraftNote();
+  document.getElementById(title ? 'postText' : 'postSearch').focus();
+}
+
+/* Tapping the chosen star again clears it: stars are optional. */
+function setDraftScore(score) {
+  draft.score = score === draft.score ? 0 : score;
+  document.querySelectorAll('#postStars button').forEach((star, i) => {
+    star.classList.toggle('active', i < draft.score);
+    star.setAttribute('aria-pressed', i + 1 === draft.score);
   });
-  const label = document.getElementById('modalRatingScoreLabel');
-  if (label) label.innerText = SCORE_LABELS[score] || `${score} / 5`;
+  updateDraftNote();
 }
 
-function resetRatingPreview() {
-  setRatingScore(selectedScore);
+function updateDraftNote() {
+  const rated = draft.title && (userActivityData.ratings || []).some(r =>
+    Number(r.tmdb_id) === Number(draft.title.id) && (!r.type || r.type === draft.title.type));
+  document.getElementById('postNote').hidden = !(rated && draft.score);
 }
 
-function setRatingScore(score) {
-  selectedScore = score;
-  const stars = document.querySelectorAll('#modalStarInput button');
-  stars.forEach((star, index) => {
-    if (index < score) star.classList.add('active');
-    else star.classList.remove('active');
-  });
-  const label = document.getElementById('modalRatingScoreLabel');
-  if (label) label.innerText = SCORE_LABELS[score] || `${score} / 5`;
-}
-
-function openRatingModal(id, title) {
-  if (!requireAuth("Please sign in with Google to rate titles.")) return;
-  currentRatingTmdbId = id;
-  currentMediaTitle = title;
-  const modal = document.getElementById('ratingModal');
-  const titleEl = document.getElementById('ratingModalTitle');
-  if (titleEl) titleEl.innerText = `Rate & Review "${title}"`;
-  if (modal) modal.style.display = 'flex';
-  setRatingScore(5);
-  const reviewEl = document.getElementById('modalReviewText');
-  if (reviewEl) reviewEl.value = '';
-}
-
-function closeRatingModal() {
-  const modal = document.getElementById('ratingModal');
-  if (modal) modal.style.display = 'none';
-}
-
-async function saveRatingFromModal() {
-  if (!currentRatingTmdbId) return;
-  if (!requireAuth("Please sign in with Google to rate movies.")) return;
-  const reviewText = document.getElementById('modalReviewText').value.trim();
-
-  try {
-    const res = await apiFetch('/api/ratings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tmdb_id: currentRatingTmdbId,
-        score: selectedScore,
-        review: reviewText
-      })
-    });
-    if (res.ok) {
-      closeRatingModal();
-      loadCommentsAndRatings(currentRatingTmdbId);
-      loadUserActivity();
-    } else {
-      const data = await res.json();
-      showError('Failed to submit rating: ' + (data.error || 'Server error'));
+function searchDraftTitle() {
+  clearTimeout(titleSearchTimer);
+  const query = document.getElementById('postSearch').value.trim();
+  const results = document.getElementById('postResults');
+  if (!query) {
+    results.innerHTML = '';
+    return;
+  }
+  titleSearchTimer = setTimeout(async () => {
+    let html;
+    try {
+      const res = await fetch(`/api/search?query=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const found = ((await res.json()).results || []).filter(r => ['movie', 'tv'].includes(r.media_type)).slice(0, 5);
+      html = found.map(r => {
+        const title = r.title || r.name || 'Untitled';
+        const poster = tmdbImage(r.poster_path, 'w92');
+        const year = String(r.release_date || r.first_air_date || '').slice(0, 4);
+        return `<button type="button" ${actionAttrs('setDraftTitle', { id: r.id, type: r.media_type, title, poster_path: r.poster_path || '' })}>
+          ${poster ? `<img src="${poster}" alt="">` : '<span class="no-poster"></span>'}<span>${escapeHtml(title)} <small>${escapeHtml(year)}</small></span></button>`;
+      }).join('') || '<p>No films or shows match that.</p>';
+    } catch (e) {
+      console.error('Title search failed:', e);
+      html = "<p>Couldn't search. Check your connection and try again.</p>";
     }
+    // Ignore an answer to something they've since typed over
+    if (!draft.title && document.getElementById('postSearch').value.trim() === query) results.innerHTML = html;
+  }, 300);
+}
+
+async function submitPost() {
+  const { title, score } = draft;
+  const text = document.getElementById('postText').value.trim();
+  if (!title) return showError('Pick a film or show first.');
+  if (!text && !score) return showError('Write something or give it some stars.');
+  const button = document.getElementById('postSubmit');
+  button.disabled = true;
+  try {
+    const about = { tmdb_id: title.id, media_type: title.type };
+    if (score) await postJson('/api/ratings', { ...about, score, review: text });
+    else await postJson('/api/comments', { ...about, content: text, media_title: title.title });
+    closeComposer();
+    postsChanged();
   } catch (e) {
-    showError('Failed to submit rating: ' + e.message);
+    console.error('Posting failed:', e);
+    showError("Couldn't post that. Check your connection and try again.");
+  } finally {
+    button.disabled = false;
   }
 }
 
 /* ==========================================================================
-   Comment & Threaded Reply Logic
+   Posts, the same on Home and on a title's page
    ========================================================================== */
-function openCommentModal(id, title, parentId = null, replyingToUser = null) {
-  if (!requireAuth("Please sign in with Google to post comments.")) return;
-  currentCommentTmdbId = id;
-  currentReplyParentId = parentId;
-  currentMediaTitle = title;
-  const modal = document.getElementById('commentModal');
-  const titleEl = document.getElementById('commentModalTitle');
-  if (titleEl) {
-    titleEl.innerText = replyingToUser 
-      ? `Reply to @${replyingToUser}`
-      : `Post a Comment on "${title}"`;
-  }
-  if (modal) modal.style.display = 'flex';
-  const commentEl = document.getElementById('modalCommentText');
-  if (commentEl) {
-    commentEl.value = '';
-    commentEl.placeholder = replyingToUser 
-      ? `Write a reply to @${replyingToUser}...` 
-      : `Write a comment or start a discussion...`;
-    commentEl.focus();
-  }
+const ICONS = {
+  like: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.2l7.8-7.7 1-1.1a5.5 5.5 0 0 0 0-7.8z"/>',
+  reply: '<path d="M21 11.5a8.4 8.4 0 0 1-12.3 7.4L3 21l2.1-5.7A8.4 8.4 0 1 1 21 11.5z"/>',
+  save: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  remove: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'
+};
+const icon = (name) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+function personAction(uid, name) {
+  return currentUser && uid === currentUser.uid
+    ? actionAttrs('openPlace', { tab: 'watchlist' })
+    : actionAttrs('openFriend', uid, name);
 }
 
-function closeCommentModal() {
-  const modal = document.getElementById('commentModal');
-  if (modal) modal.style.display = 'none';
-  currentReplyParentId = null;
+function postCard(entry, { onTitlePage = false } = {}) {
+  const { user, titles, kind, id } = entry;
+  const name = user.display_name || 'Someone';
+  const person = personAction(user.uid, name);
+  const mine = currentUser && user.uid === currentUser.uid;
+  const [first] = titles;
+  const saved = kind === 'saved';
+
+  const actions = [
+    saved ? '' : `<button type="button" data-like="${kind}-${Number(id)}" aria-pressed="${Boolean(entry.liked)}" aria-label="Like" ${actionAttrs('toggleLike', kind, id)}>${icon('like')}<span>${Number(entry.likes) || ''}</span></button>`,
+    kind === 'commented' ? `<button type="button" aria-expanded="false" aria-label="Reply" ${actionAttrs('toggleThread', id, first.tmdb_id, first.type)}>${icon('reply')}<span>${Number(entry.replies) || ''}</span></button>` : '',
+    onTitlePage || titles.length > 1 ? '' : `<button type="button" data-save-id="${Number(first.tmdb_id)}" aria-label="Save ${escapeHtml(first.title)}" ${actionAttrs('toggleSaved', first, saved ? user.uid : null)}>${icon('save')}</button>`,
+    mine && !saved ? `<button type="button" aria-label="Delete post" ${actionAttrs(kind === 'rated' ? 'deleteUserRating' : 'deleteUserComment', id)}>${icon('remove')}</button>` : ''
+  ].join('');
+
+  return `
+    <article class="post">
+      <button type="button" class="post-avatar" ${person} aria-label="${escapeHtml(name)}'s list"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
+      <div class="post-main">
+        <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${saved ? `<span>saved ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
+        ${entry.score ? `<p class="post-stars" role="img" aria-label="${escapeHtml(entry.score)} out of 5 stars">${renderStarRating(entry.score)}</p>` : ''}
+        ${entry.text ? `<p class="post-text">${escapeHtml(entry.text)}</p>` : ''}
+        ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, person) : postTitle(first)}
+        ${actions ? `<div class="post-actions">${actions}</div>` : ''}
+        <div class="post-thread" hidden></div>
+      </div>
+    </article>`;
 }
 
-async function saveCommentFromModal() {
-  if (!currentCommentTmdbId) return;
-  if (!requireAuth("Please sign in with Google to post comments.")) return;
-  const content = document.getElementById('modalCommentText').value.trim();
-  if (!content) return showError('Please enter a comment.');
+function postTitle(title) {
+  const poster = tmdbImage(title.poster_path, 'w185');
+  return `
+    <button type="button" class="post-title" ${actionAttrs('openDetailsPage', title.tmdb_id, title.type || 'movie')}>
+      ${poster ? `<img src="${poster}" alt="" loading="lazy">` : '<span class="no-poster"></span>'}
+      <span><strong>${escapeHtml(title.title)}</strong><small>${title.type === 'tv' ? 'TV show' : 'Movie'}</small></span>
+    </button>`;
+}
 
+function postPosters(titles, person) {
+  const shown = titles.slice(0, 4);
+  return `
+    <div class="post-posters">
+      ${shown.map(t => {
+        const poster = tmdbImage(t.poster_path, 'w185');
+        return `<button type="button" ${actionAttrs('openDetailsPage', t.tmdb_id, t.type || 'movie')} aria-label="${escapeHtml(t.title)}">${poster ? `<img src="${poster}" alt="" loading="lazy">` : escapeHtml(t.title)}</button>`;
+      }).join('')}
+      ${titles.length > shown.length ? `<button type="button" ${person}>+${titles.length - shown.length} more</button>` : ''}
+    </div>`;
+}
+
+async function toggleLike(kind, id) {
+  const on = this.getAttribute('aria-pressed') !== 'true';
+  const show = (liked) => document.querySelectorAll(`[data-like="${kind}-${Number(id)}"]`).forEach(button => {
+    if ((button.getAttribute('aria-pressed') === 'true') === liked) return;
+    const count = button.querySelector('span');
+    button.setAttribute('aria-pressed', liked);
+    count.textContent = Math.max(0, Number(count.textContent) + (liked ? 1 : -1)) || '';
+  });
+  show(on);
+  this.disabled = true;
   try {
-    const res = await apiFetch('/api/comments', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tmdb_id: currentCommentTmdbId,
-        content: content,
-        parent_id: currentReplyParentId,
-        media_title: currentMediaTitle,
-        media_type: currentDetailsContext && currentDetailsContext.mediaType
-      })
-    });
-    if (res.ok) {
-      closeCommentModal();
-      loadCommentsAndRatings(currentCommentTmdbId);
-      loadUserActivity();
-    } else {
-      const data = await res.json();
-      showError('Failed to post comment: ' + (data.error || 'Server error'));
-    }
+    await postJson('/api/like', { kind, id, on });
   } catch (e) {
-    showError('Failed to post comment: ' + e.message);
+    console.error('Like failed:', e);
+    show(!on);
+    showError("Couldn't save your like. Check your connection and try again.");
+  } finally {
+    this.disabled = false;
   }
+}
+
+async function toggleThread(id, tmdbId, mediaType) {
+  const thread = this.closest('.post').querySelector('.post-thread');
+  thread.hidden = !thread.hidden;
+  this.setAttribute('aria-expanded', !thread.hidden);
+  if (thread.hidden) return;
+  thread.innerHTML = `
+    <div class="replies"></div>
+    <form class="reply-form">
+      <textarea rows="1" maxlength="2000" aria-label="Your reply" placeholder="Write a reply"></textarea>
+      <button type="submit" class="g-btn">Reply</button>
+    </form>`;
+  const count = this.querySelector('span');
+  const list = thread.querySelector('.replies');
+  const form = thread.querySelector('form');
+  const load = async () => {
+    try {
+      const res = await apiFetch(`/api/comments?tmdb_id=${Number(tmdbId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const replies = (await res.json()).filter(c => Number(c.parent_id) === Number(id)).reverse();
+      count.textContent = replies.length || '';
+      list.innerHTML = replies.map(replyCard).join('');
+    } catch (e) {
+      console.error('Loading replies failed:', e);
+      list.innerHTML = "<p>Couldn't load the replies.</p>";
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const box = form.querySelector('textarea');
+    const button = form.querySelector('button');
+    const content = box.value.trim();
+    if (!content) return;
+    button.disabled = true;
+    try {
+      await postJson('/api/comments', { tmdb_id: tmdbId, media_type: mediaType, content, parent_id: id });
+      box.value = '';
+      await load();
+    } catch (err) {
+      console.error('Reply failed:', err);
+      showError("Couldn't post your reply. Check your connection and try again.");
+    } finally {
+      button.disabled = false;
+    }
+  };
+  form.querySelector('textarea').focus();
+  await load();
+}
+
+function replyCard(reply) {
+  const mine = currentUser && reply.user_id === currentUser.uid;
+  return `
+    <div class="reply">
+      <img src="${safeImageUrl(reply.user_photo, defaultAvatar(reply.user_id))}" alt="" referrerpolicy="no-referrer">
+      <p><strong>${escapeHtml(reply.user_name)}</strong> <time>${timeAgo(reply.created_at)}</time><span>${escapeHtml(reply.content)}</span></p>
+      ${mine ? `<button type="button" class="icon-btn" aria-label="Delete reply" ${actionAttrs('deleteUserComment', reply.id)}>${icon('remove')}</button>` : ''}
+    </div>`;
+}
+
+const detailsOpen = () => document.getElementById('detailsPage').style.display !== 'none';
+
+/* Redraw whichever lists of posts are on screen. */
+async function postsChanged() {
+  if (detailsOpen()) loadTitlePosts();
+  loadFeed();
+  await loadUserActivity();
+  if (currentWatchlistView === 'activity') renderActivity();
+}
+
+async function loadTitlePosts() {
+  const context = currentDetailsContext;
+  let html;
+  try {
+    const res = await apiFetch(`/api/posts?tmdb_id=${context.id}&type=${encodeURIComponent(context.mediaType)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const posts = await res.json();
+    posts.forEach(post => { post.titles[0].type = context.mediaType; });
+    html = posts.map(post => postCard(post, { onTitlePage: true })).join('') || '<p class="quiet">No posts yet. Seen it? Say what you thought.</p>';
+  } catch (e) {
+    console.error('Loading posts failed:', e);
+    html = `<p class="quiet">Couldn't load the posts.</p>`;
+  }
+  const list = document.getElementById('titlePosts');
+  if (list && currentDetailsContext === context) list.innerHTML = html;
 }
 
 /* ==========================================================================
@@ -1546,53 +1464,6 @@ async function deleteUserReminder(reminderId, reloadDetailsTmdbId = null, mediaT
   }
 }
 
-function toggleInlineReplyBox(commentId, userName) {
-  if (!requireAuth("Please sign in with Google to reply.")) return;
-  const box = document.getElementById(`reply-box-${commentId}`);
-  if (!box) return;
-  if (box.style.display === 'none' || !box.style.display) {
-    box.style.display = 'block';
-    const input = box.querySelector('textarea');
-    if (input) input.focus();
-  } else {
-    box.style.display = 'none';
-  }
-}
-
-async function submitInlineReply(parentId, tmdbId, targetUserId) {
-  if (!requireAuth("Please sign in with Google to reply.")) return;
-  const box = document.getElementById(`reply-box-${parentId}`);
-  const input = box ? box.querySelector('textarea') : null;
-  const content = input ? input.value.trim() : '';
-  if (!content) return showError('Please enter a reply.');
-
-  try {
-    const res = await apiFetch('/api/comments', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tmdb_id: tmdbId,
-        content: content,
-        parent_id: parentId,
-        target_user_id: targetUserId,
-        media_title: currentMediaTitle || 'Media',
-        media_type: currentDetailsContext && currentDetailsContext.mediaType
-      })
-    });
-    if (res.ok) {
-      if (input) input.value = '';
-      if (box) box.style.display = 'none';
-      loadCommentsAndRatings(tmdbId);
-      loadUserActivity();
-    } else {
-      const data = await res.json();
-      showError('Failed to post reply: ' + (data.error || 'Server error'));
-    }
-  } catch (e) {
-    showError('Failed to post reply: ' + e.message);
-  }
-}
-
 function renderStarRating(score) {
   const num = Math.min(5, Math.max(0, Math.round(score || 0)));
   let stars = '';
@@ -1603,222 +1474,19 @@ function renderStarRating(score) {
   return stars;
 }
 
-async function loadCommentsAndRatings(tmdbId) {
-  const feed = document.getElementById('commentsFeed');
-  if (!feed) return;
-
+async function deletePost(path, body) {
+  if (!(await askToConfirm('Delete this post?', 'Delete post'))) return;
   try {
-    const [ratingsRes, commentsRes] = await Promise.all([
-      apiFetch(`/api/ratings?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => []),
-      apiFetch(`/api/comments?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => [])
-    ]);
-
-    const ratings = Array.isArray(ratingsRes) ? ratingsRes : [];
-    const comments = Array.isArray(commentsRes) ? commentsRes : [];
-
-    let avgScore = 0;
-    if (ratings.length > 0) {
-      const sum = ratings.reduce((acc, r) => acc + (parseFloat(r.score) || 0), 0);
-      avgScore = (sum / ratings.length).toFixed(1);
-    }
-
-    let ratingSummaryHTML = '';
-    if (ratings.length > 0) {
-      ratingSummaryHTML = `
-        <div class="community-rating-card">
-          <div class="community-rating-score">
-            <span class="score-number">${avgScore}</span>
-            <div class="score-stars">
-              <div>${renderStarRating(Math.round(avgScore))}</div>
-              <span class="score-count">${ratings.length} community review${ratings.length > 1 ? 's' : ''}</span>
-            </div>
-          </div>
-          <button class="g-btn g-btn-secondary" style="font-size:0.8rem; padding:0.35rem 0.85rem;" ${actionAttrs('openRatingModal', tmdbId, currentMediaTitle || 'Media')}>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="margin-right:4px;"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>Rate / Edit Your Review
-          </button>
-        </div>
-      `;
-    }
-
-    let reviewsHTML = '';
-    if (ratings.length > 0) {
-      reviewsHTML = `
-        <div class="feed-subheading">Community Reviews (${ratings.length})</div>
-        <div class="reviews-list" style="display:flex; flex-direction:column; gap:0.75rem; margin-bottom:1.5rem;">
-          ${ratings.map(r => {
-            const isMyReview = currentUser && (r.user_id === currentUser.uid);
-            return `
-              <div class="review-card">
-                <div class="review-header">
-                  <div class="review-user">
-                    <img src="${safeImageUrl(r.user_photo, defaultAvatar(r.user_id))}" class="user-avatar-img" style="width:28px; height:28px;">
-                    <span class="review-author">${escapeHtml(r.user_name)}</span>
-                  </div>
-                  <div style="display:flex; align-items:center; gap:0.6rem;">
-                    <div class="review-score-stars">
-                      ${renderStarRating(r.score)}
-                      <span class="review-score-val">${r.score}/5</span>
-                    </div>
-                    ${isMyReview ? `
-                      <button class="item-delete-btn" ${actionAttrs('deleteUserRating', r.id, tmdbId)} title="Delete your review">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                        Delete
-                      </button>
-                    ` : ''}
-                  </div>
-                </div>
-                ${r.review ? `<p class="review-content">${escapeHtml(r.review)}</p>` : ''}
-                <div class="review-date">${r.updated_at ? r.updated_at.substring(0, 10) : ''}</div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-    }
-
-    const topLevelComments = comments.filter(c => !c.parent_id);
-    const replyMap = {};
-    comments.filter(c => c.parent_id).forEach(reply => {
-      if (!replyMap[reply.parent_id]) replyMap[reply.parent_id] = [];
-      replyMap[reply.parent_id].push(reply);
-    });
-
-    let commentsHTML = '';
-    if (topLevelComments.length === 0 && ratings.length === 0) {
-      feed.innerHTML = `
-        <div class="empty-state" style="padding:2rem 1rem;">
-          <p>No reviews or comments yet. Be the first to start the conversation!</p>
-        </div>
-      `;
-      return;
-    }
-
-    if (topLevelComments.length > 0) {
-      commentsHTML = `
-        <div class="feed-subheading">Discussions & Comments (${comments.length})</div>
-        <div class="comments-thread-list" style="display:flex; flex-direction:column; gap:1rem;">
-          ${topLevelComments.map(c => {
-            const replies = replyMap[c.id] || [];
-            const isMyComment = currentUser && (c.user_id === currentUser.uid);
-            return `
-              <div class="comment-card-container">
-                <div class="comment-card">
-                  <div class="comment-header">
-                    <div class="comment-user">
-                      <img src="${safeImageUrl(c.user_photo, defaultAvatar(c.user_id))}" class="user-avatar-img" style="width:28px; height:28px;">
-                      <span class="comment-author">${escapeHtml(c.user_name)}</span>
-                    </div>
-                    <span class="comment-date">${c.created_at ? c.created_at.substring(0, 16) : ''}</span>
-                  </div>
-                  <p class="comment-body">${escapeHtml(c.content)}</p>
-                  <div class="comment-actions">
-                    <button class="comment-reply-btn" ${actionAttrs('toggleInlineReplyBox', c.id)}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
-                      Reply ${replies.length > 0 ? `(${replies.length})` : ''}
-                    </button>
-                    ${isMyComment ? `
-                      <button class="comment-delete-btn" ${actionAttrs('deleteUserComment', c.id, tmdbId)} title="Delete comment">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                        Delete
-                      </button>
-                    ` : ''}
-                  </div>
-                  
-                  <div class="inline-reply-box" id="reply-box-${c.id}" style="display:none; margin-top:0.75rem;">
-                    <textarea class="inline-reply-textarea" placeholder="Write a reply to @${escapeHtml(c.user_name)}..."></textarea>
-                    <div style="display:flex; gap:0.4rem; justify-content:flex-end; margin-top:0.4rem;">
-                      <button class="g-btn g-btn-secondary" style="font-size:0.75rem; padding:0.25rem 0.65rem; min-height:28px;" ${actionAttrs('toggleInlineReplyBox', c.id)}>Cancel</button>
-                      <button class="g-btn" style="font-size:0.75rem; padding:0.25rem 0.75rem; min-height:28px;" ${actionAttrs('submitInlineReply', c.id, tmdbId, c.user_id)}>Post Reply</button>
-                    </div>
-                  </div>
-                </div>
-
-                ${replies.length > 0 ? `
-                  <div class="replies-thread">
-                    ${replies.map(r => {
-                      const isMyReply = currentUser && (r.user_id === currentUser.uid);
-                      return `
-                        <div class="reply-card">
-                          <div class="comment-header">
-                            <div class="comment-user">
-                              <img src="${safeImageUrl(r.user_photo, defaultAvatar(r.user_id))}" class="user-avatar-img" style="width:24px; height:24px;">
-                              <span class="comment-author">${escapeHtml(r.user_name)}</span>
-                              <span class="replying-to-tag">replied to @${escapeHtml(c.user_name)}</span>
-                            </div>
-                            <span class="comment-date">${r.created_at ? r.created_at.substring(0, 16) : ''}</span>
-                          </div>
-                          <p class="comment-body">${escapeHtml(r.content)}</p>
-                          ${isMyReply ? `
-                            <div class="comment-actions" style="margin-top:0.35rem;">
-                              <button class="comment-delete-btn" ${actionAttrs('deleteUserComment', r.id, tmdbId)} title="Delete reply">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                                Delete
-                              </button>
-                            </div>
-                          ` : ''}
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                ` : ''}
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-    }
-
-    feed.innerHTML = ratingSummaryHTML + reviewsHTML + commentsHTML;
+    await postJson(path, body);
+    postsChanged();
   } catch (e) {
-    console.error("Error loading comments and ratings:", e);
+    console.error('Deleting failed:', e);
+    showError("Couldn't delete that. Check your connection and try again.");
   }
 }
 
-async function deleteUserRating(ratingId, tmdbId) {
-  if (!currentUser) return;
-  if (!(await askToConfirm('Delete your review and rating?', 'Delete review'))) return;
-
-  try {
-    const res = await apiFetch('/api/ratings/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rating_id: ratingId })
-    });
-    if (res.ok) {
-      loadCommentsAndRatings(tmdbId);
-      await loadUserActivity();
-      if (currentWatchlistView === 'activity') renderActivity();
-    } else {
-      const data = await res.json();
-      showError('Failed to delete rating: ' + (data.error || 'Server error'));
-    }
-  } catch (e) {
-    showError('Error deleting rating: ' + e.message);
-  }
-}
-
-async function deleteUserComment(commentId, tmdbId) {
-  if (!currentUser) return;
-  if (!(await askToConfirm('Delete this comment?', 'Delete comment'))) return;
-
-  try {
-    const res = await apiFetch('/api/comments/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ comment_id: commentId })
-    });
-    if (res.ok) {
-      loadCommentsAndRatings(tmdbId);
-      await loadUserActivity();
-      if (currentWatchlistView === 'activity') renderActivity();
-    } else {
-      const data = await res.json();
-      showError('Failed to delete comment: ' + (data.error || 'Server error'));
-    }
-  } catch (e) {
-    showError('Error deleting comment: ' + e.message);
-  }
-}
+const deleteUserRating = (id) => deletePost('/api/ratings/delete', { rating_id: id });
+const deleteUserComment = (id) => deletePost('/api/comments/delete', { comment_id: id });
 
 /* ==========================================================================
    Social & Friends Logic
@@ -1900,13 +1568,6 @@ async function loadFriendsList() {
   }
 }
 
-function toggleSidebarAccordion(accordionId) {
-  const el = document.getElementById(accordionId);
-  if (el) {
-    el.classList.toggle('active');
-  }
-}
-
 async function connectUser(receiverUid) {
   if (!requireAuth("Please sign in with Google to connect with users.")) return;
 
@@ -1946,7 +1607,7 @@ async function openFriend(uid, name) {
 }
 
 async function viewFriendWishlist(uid, name) {
-  currentSelectedFriend = uid;
+  document.getElementById('friendList').hidden = false;
   const titleEl = document.getElementById('friendWatchlistTitle');
   const gridEl = document.getElementById('friendWatchlistGrid');
 
@@ -1968,10 +1629,9 @@ async function viewFriendWishlist(uid, name) {
       const card = createMediaCard(item, { friendUid: uid });
       gridEl.appendChild(card);
     });
-    // On phones the list sits below the friends panel, out of sight
-    if (matchMedia('(max-width: 900px)').matches) titleEl.scrollIntoView();
+    titleEl.scrollIntoView();
   } catch (e) {
-    gridEl.innerHTML = `<div class="empty-state"><p style="color:var(--g-red);">Could not fetch user's watchlist.</p></div>`;
+    gridEl.innerHTML = `<div class="empty-state"><p>Couldn't open this list. They may only share it with friends.</p></div>`;
   }
 }
 
@@ -1981,8 +1641,8 @@ async function viewFriendWishlist(uid, name) {
 function loadHome() {
   renderUpcoming();
   document.getElementById('homeStart').hidden = watchlist.length > 0;
+  document.getElementById('composeAvatar').src = safeImageUrl(currentUser.photo_url, defaultAvatar(currentUser.uid));
   loadFeed();
-  loadSuggestions();
 }
 
 async function loadFeed() {
@@ -1993,7 +1653,8 @@ async function loadFeed() {
     if (!feedRes.ok || !friendsRes.ok) throw new Error(`HTTP ${feedRes.status}`);
     const entries = await feedRes.json();
     if (entries.length) {
-      list.innerHTML = entries.map(feedEntry).join('');
+      list.innerHTML = entries.map(entry => postCard(entry)).join('');
+      updateSaveButtons();
     } else if ((await friendsRes.json()).length) {
       message('Nothing from your friends yet.');
     } else {
@@ -2005,35 +1666,13 @@ async function loadFeed() {
   }
 }
 
-function feedEntry(entry) {
-  const { user, titles } = entry;
-  const name = escapeHtml(user.display_name || 'Someone');
-  const shown = titles.slice(0, 4);
-  return `
-    <article class="feed-entry">
-      <button type="button" class="feed-person" ${actionAttrs('openFriend', user.uid, user.display_name || 'Someone')}>
-        <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
-        <span><strong>${name}</strong> ${escapeHtml(feedLine(entry))}<span class="feed-time">${timeAgo(entry.at)}</span></span>
-      </button>
-      ${entry.score ? `<p class="feed-stars">${renderStarRating(entry.score)} ${escapeHtml(entry.score)}/5</p>` : ''}
-      ${entry.text ? `<p class="feed-text">${escapeHtml(entry.text)}</p>` : ''}
-      <div class="feed-titles">
-        ${shown.map(t => {
-          const poster = tmdbImage(t.poster_path, 'w185');
-          return `<button type="button" ${actionAttrs('openDetailsPage', t.tmdb_id, t.type || 'movie')} aria-label="${escapeHtml(t.title)}">${poster ? `<img src="${poster}" alt="" loading="lazy">` : escapeHtml(t.title)}</button>`;
-        }).join('')}
-        ${titles.length > shown.length ? `<button type="button" class="feed-more" ${actionAttrs('openFriend', user.uid, user.display_name || 'Someone')}>+${titles.length - shown.length} more</button>` : ''}
-      </div>
-    </article>`;
-}
-
 async function loadSuggestions() {
   const section = document.getElementById('suggestionsSection');
   try {
     const res = watchlist.length ? await apiFetch('/api/for-you') : null;
     if (res && !res.ok) throw new Error(`HTTP ${res.status}`);
     const suggestions = res ? await res.json() : [];
-    section.hidden = suggestions.length === 0;
+    section.hidden = !suggestions.length || !document.getElementById('pill-trending').classList.contains('active');
     document.getElementById('suggestionsRow').replaceChildren(...suggestions.map(item => createMediaCard(item)));
   } catch (e) {
     console.error('Error loading suggestions:', e);
@@ -2044,15 +1683,14 @@ async function loadSuggestions() {
 /* Buttons built with actionAttrs(). Only functions listed here can be called. */
 const ACTIONS = {
   openPlace, openDetailsPage, leaveDetails, openFriend, viewFriendWishlist, connectUser, disconnectUser,
-  openRatingModal, deleteUserRating, openCommentModal, deleteUserComment,
-  toggleInlineReplyBox, submitInlineReply,
+  openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect
 };
 
 document.addEventListener('click', (e) => {
   const button = e.target.closest('[data-action]');
   if (!button || !Object.hasOwn(ACTIONS, button.dataset.action)) return;
-  ACTIONS[button.dataset.action](...JSON.parse(button.dataset.args));
+  ACTIONS[button.dataset.action].apply(button, JSON.parse(button.dataset.args));
 });
 
 /* Global Modal Dismissal on Outside Backdrop Click & Escape Key */
