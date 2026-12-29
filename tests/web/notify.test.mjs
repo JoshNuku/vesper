@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { pushState, timeAgo, placeFromUrl } = createRequire(import.meta.url)('../../web/notify.js');
+const { pushState, pushRow, timeAgo, placeFromUrl } = createRequire(import.meta.url)('../../web/notify.js');
 
 const phone = { supported: true, isIos: false, installed: false, permission: 'default', subscribed: false };
 
@@ -13,6 +13,19 @@ test('pushState says what the person can do on this device', () => {
   assert.equal(pushState({ ...phone, supported: false }), 'unsupported');
   assert.equal(pushState({ ...phone, supported: false, isIos: true }), 'install-first');
   assert.equal(pushState({ ...phone, supported: false, isIos: true, installed: true }), 'unsupported');
+});
+
+test('pushRow is a switch only where notifications can be switched', () => {
+  assert.match(pushRow('on'), /type="checkbox"[^>]* checked/);
+  assert.match(pushRow('off'), /type="checkbox"/);
+  assert.doesNotMatch(pushRow('off'), / checked/);
+  for (const state of ['blocked', 'install-first', 'unsupported']) assert.doesNotMatch(pushRow(state), /checkbox/);
+});
+
+test('pushRow offers a test alert only in Settings, once they are on', () => {
+  assert.match(pushRow('on', true), /sendTestNotification/);
+  assert.doesNotMatch(pushRow('off', true), /sendTestNotification/);
+  assert.doesNotMatch(pushRow('on'), /sendTestNotification/);
 });
 
 test('timeAgo', () => {

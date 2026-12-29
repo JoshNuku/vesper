@@ -453,7 +453,7 @@ function toggleTheme() {
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   document.querySelector('meta[name=theme-color]').content = theme === 'light' ? '#ffffff' : '#09090b';
-  document.getElementById('themeBtn').textContent = theme === 'light' ? 'Use dark' : 'Use light';
+  document.getElementById('themeToggle').checked = theme !== 'light';
 }
 
 /* ==========================================================================
@@ -647,7 +647,7 @@ function updateSaveButtons() {
   document.querySelectorAll('[data-save-id]').forEach(button => {
     const saved = isSaved(button.dataset.saveId);
     button.setAttribute('aria-pressed', saved);
-    if (button.dataset.saveText) button.textContent = saved ? 'Saved' : 'Save to watchlist';
+    if (button.dataset.saveText) button.innerHTML = `${rowIcon('save')}${saved ? 'Saved' : 'Save'}`;
     else button.title = saved ? 'Remove from watchlist' : 'Save to watchlist';
   });
 }
@@ -870,7 +870,7 @@ function createMediaCard(item, { friendUid = null } = {}) {
         <span>${escapeHtml(year) || 'No date yet'}</span>
         ${rating ? `<span aria-label="Rated ${rating.toFixed(1)} out of 10">★ ${rating.toFixed(1)}</span>` : ''}
       </span>
-      ${because.length ? `<span class="title-card-because">Because you saved ${escapeHtml(because.slice(0, 2).join(' and '))}</span>` : ''}
+      ${because.length ? `<span class="title-card-because">Like ${escapeHtml(because[0])}</span>` : ''}
     </button>
     <button type="button" class="save-btn" data-save-id="${id}" aria-label="Save ${escapeHtml(title)}">${BOOKMARK_ICON}</button>
   `;
@@ -949,9 +949,9 @@ function renderDetailsPage(details, id, mediaType) {
       </div>
     </div>
     <div class="title-actions">
-      <button type="button" class="g-btn" id="detailsSaveBtn" data-save-id="${Number(id)}" data-save-text="1"></button>
-      <button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>Post</button>
-      ${reminder ? '' : `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', id, title, mediaType, details.poster_path || '')}>Remind me</button>`}
+      <button type="button" class="title-action" id="detailsSaveBtn" data-save-id="${Number(id)}" data-save-text="1"></button>
+      <button type="button" class="title-action" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>${rowIcon('pen')}Post</button>
+      ${reminder ? '' : `<button type="button" class="title-action" ${actionAttrs('openReminderModal', id, title, mediaType, details.poster_path || '')}>${rowIcon('clock')}Remind me</button>`}
     </div>
     ${reminder ? reminderLine(reminder, id, title, mediaType, details.poster_path || '') : ''}
     ${details.overview ? `<p class="title-overview">${escapeHtml(details.overview)}</p>` : ''}
@@ -978,9 +978,9 @@ function reminderLine(reminder, id, title, mediaType, posterPath) {
   return `
     <div class="title-reminder">
       <p><strong>Reminder set</strong> ${escapeHtml(when)}${reminder.note ? `<span>${escapeHtml(reminder.note)}</span>` : ''}</p>
-      <button type="button" class="link-btn" ${actionAttrs('openReminderModal', id, title, mediaType, posterPath, reminder.id, reminder.remind_at, reminder.note)}>Change</button>
-      <button type="button" class="link-btn" ${actionAttrs('openGoogleCalendarReminderDirect', title, id, reminder.remind_at, reminder.note)}>Add to calendar</button>
-      <button type="button" class="link-btn" ${actionAttrs('deleteUserReminder', reminder.id, Number(id), mediaType)}>Delete</button>
+      <button type="button" class="icon-btn" aria-label="Change reminder" title="Change reminder" ${actionAttrs('openReminderModal', id, title, mediaType, posterPath, reminder.id, reminder.remind_at, reminder.note)}>${rowIcon('pen')}</button>
+      <button type="button" class="icon-btn" aria-label="Add to calendar" title="Add to calendar" ${actionAttrs('openGoogleCalendarReminderDirect', title, id, reminder.remind_at, reminder.note)}>${rowIcon('calendar')}</button>
+      <button type="button" class="icon-btn" aria-label="Delete reminder" title="Delete reminder" ${actionAttrs('deleteUserReminder', reminder.id, Number(id), mediaType)}>${rowIcon('trash')}</button>
     </div>`;
 }
 
@@ -1036,7 +1036,7 @@ function renderWatchSection(details) {
         <h4>${group.label}</h4>
         <ul>${group.services.map(s => {
           const logo = tmdbImage(s.logo, 'w92');
-          return `<li>${logo ? `<img src="${logo}" alt="" loading="lazy">` : ''}${escapeHtml(s.name)}</li>`;
+          return `<li>${logo ? `<img src="${logo}" alt="" loading="lazy">` : ''}<span>${escapeHtml(s.name)}</span></li>`;
         }).join('')}</ul>
       </div>`).join('')}
     ${groups.length ? '' : `<p class="watch-empty">${loaded
@@ -1556,6 +1556,20 @@ async function loadSocialData() {
   await searchPublicUsers();
 }
 
+/* Tap the person to see their list; the icon adds or removes them. */
+function personRow(user, isFriend) {
+  const name = escapeHtml(user.display_name);
+  const label = isFriend ? `Remove ${name}` : `Add ${name}`;
+  return `
+    <div class="person-row">
+      <button type="button" class="person-open" ${actionAttrs('viewFriendWishlist', user.uid, user.display_name)}>
+        <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
+        <span>${name}</span>
+      </button>
+      <button type="button" class="icon-btn" aria-label="${label}" title="${label}" ${isFriend ? actionAttrs('disconnectUser', user.uid, user.display_name) : actionAttrs('connectUser', user.uid)}>${rowIcon(isFriend ? 'person-remove' : 'person-add')}</button>
+    </div>`;
+}
+
 async function searchPublicUsers() {
   const queryInput = document.getElementById('userSearchInput');
   const query = queryInput ? queryInput.value.trim() : '';
@@ -1575,20 +1589,7 @@ async function searchPublicUsers() {
       return;
     }
 
-    resultsDiv.innerHTML = availableUsers.map(u => {
-      return `
-        <div class="user-card">
-          <div class="user-card-info">
-            <img src="${safeImageUrl(u.photo_url, defaultAvatar(u.uid))}" class="user-avatar-img">
-            <span class="user-card-name" title="${escapeHtml(u.display_name)}">${escapeHtml(u.display_name)}</span>
-          </div>
-          <div class="user-card-actions">
-            <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', u.uid, u.display_name)}>See list</button>
-            <button class="g-btn" ${actionAttrs('connectUser', u.uid)}>Add friend</button>
-          </div>
-        </div>
-      `;
-    }).join('');
+    resultsDiv.innerHTML = availableUsers.map(u => personRow(u, false)).join('');
   } catch (e) {
     console.error(e);
   }
@@ -1609,18 +1610,7 @@ async function loadFriendsList() {
       return;
     }
 
-    listDiv.innerHTML = userConnections.map(f => `
-      <div class="user-card">
-        <div class="user-card-info">
-          <img src="${safeImageUrl(f.photo_url, defaultAvatar(f.uid))}" class="user-avatar-img">
-          <span class="user-card-name" title="${escapeHtml(f.display_name)}">${escapeHtml(f.display_name)}</span>
-        </div>
-        <div class="user-card-actions">
-          <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', f.uid, f.display_name)}>See list</button>
-          <button class="g-btn g-btn-danger" ${actionAttrs('disconnectUser', f.uid)}>Remove</button>
-        </div>
-      </div>
-    `).join('');
+    listDiv.innerHTML = userConnections.map(f => personRow(f, true)).join('');
   } catch (e) {
     console.error(e);
   }
@@ -1643,8 +1633,9 @@ async function connectUser(receiverUid) {
   }
 }
 
-async function disconnectUser(targetUid) {
+async function disconnectUser(targetUid, name) {
   if (!requireAuth("Please sign in with Google to manage connections.")) return;
+  if (!(await askToConfirm(`Remove ${name} from your friends?`, 'Remove'))) return;
   try {
     const res = await apiFetch('/api/connections', {
       method: 'POST',

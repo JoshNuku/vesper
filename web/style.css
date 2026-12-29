@@ -407,33 +407,9 @@ input:focus {
     padding: 0.65rem 0.5rem;
   }
 
-  .user-card {
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 0.65rem !important;
-    padding: 0.85rem !important;
-  }
 
-  .user-card-info {
-    width: 100% !important;
-    justify-content: flex-start !important;
-  }
 
-  .user-card-actions {
-    width: 100% !important;
-    display: flex !important;
-    gap: 0.4rem !important;
-    justify-content: stretch !important;
-  }
 
-  .user-card-actions .g-btn {
-    flex: 1 !important;
-    text-align: center !important;
-    justify-content: center !important;
-    min-height: 34px !important;
-    font-size: 0.78rem !important;
-    padding: 0.4rem 0.5rem !important;
-  }
 
   .search-container {
     margin-bottom: 1.5rem;
@@ -636,25 +612,6 @@ input:focus {
 
 .header-icon-btn:hover svg {
   transform: scale(1.08);
-}
-
-.icon-btn {
-  background: var(--g-surface);
-  border: 1px solid var(--g-border);
-  color: var(--g-text);
-  border-radius: 50%;
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.9rem;
-  transition: background 0.2s;
-}
-
-.icon-btn:hover {
-  background: var(--g-surface-hover);
 }
 
 .g-btn-google {
@@ -880,7 +837,6 @@ input:focus {
 }
 .modal-body {
   overflow-y: auto;
-  padding-right: 0.25rem;
   display: flex;
   flex-direction: column;
   gap: 1.15rem;
@@ -917,52 +873,11 @@ input:focus {
   gap: 0.75rem;
 }
 
-.user-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.85rem;
-  background: var(--g-bg);
-  border: 1px solid var(--g-border);
-  border-radius: 16px;
-  padding: 0.85rem 1rem;
-  transition: border-color 0.2s ease;
-}
 
-.user-card:hover {
-  border-color: var(--g-subtext);
-}
 
-.user-card-info {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-  flex: 1;
-}
 
-.user-card-name {
-  font-weight: 600;
-  font-size: 0.9rem;
-  color: var(--g-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
-.user-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-shrink: 0;
-}
 
-.user-card-actions .g-btn {
-  font-size: 0.775rem;
-  padding: 0.35rem 0.75rem;
-  min-height: 34px;
-  border-radius: 20px;
-}
 
 .star-rating-input {
   display: flex;
@@ -1833,7 +1748,6 @@ input:focus {
 @media (max-width: 900px) {
   .g-btn,
   .modal-footer .g-btn,
-  .user-card-actions .g-btn,
   .preset-time-btn {
     min-height: 44px !important;
   }
@@ -2097,39 +2011,135 @@ body {
   color: var(--g-subtext);
 }
 
-.push-box,
 .setting-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-  padding: 1rem 0;
-  border-bottom: 1px solid var(--g-border);
+  gap: 1rem;
+  width: 100%;
+  min-height: 60px;
+  padding: 0.5rem 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 
-.push-box[hidden],
-.setting-row[hidden] {
-  display: none;
+button.setting-row {
+  cursor: pointer;
 }
 
-.push-box > div,
-.setting-row > span:first-child,
-.setting-person {
-  flex: 1 1 8rem;
+.setting-text {
+  flex: 1;
   min-width: 0;
 }
 
 .setting-row strong {
   display: block;
+  font-weight: 500;
 }
 
-.push-box p,
 .setting-row small,
 .welcome-text {
+  display: block;
   color: var(--g-subtext);
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.setting-me {
+  margin-bottom: 0.5rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--g-border);
+}
+
+/* Line icons, drawn once in index.html */
+.icon {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-btn {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--g-subtext);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--g-surface-hover);
+  color: var(--g-text);
+}
+
+#mainAppView .header-back {
+  display: none;
+}
+
+.details-nav-bar .icon-btn {
+  margin-left: -11px;
+  color: var(--g-text);
+}
+
+.person-row {
+  display: flex;
+  align-items: center;
+}
+
+.person-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  min-height: 60px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 1rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.person-open img {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.person-open span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compose-prompt .compose-pen {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--g-text);
+  color: var(--g-bg);
+}
+
+.compose-pen .icon {
+  width: 18px;
+  height: 18px;
 }
 
 label.setting-row {
@@ -2150,9 +2160,8 @@ label.setting-row {
   outline-offset: 2px;
 }
 
-#inboxTab .push-box {
+#inboxTab [data-push] {
   max-width: 44rem;
-  margin-bottom: 0.5rem;
 }
 
 .settings-links,
@@ -2417,15 +2426,6 @@ label.setting-row {
   flex: 1;
 }
 
-.compose-prompt strong {
-  padding: 0.5rem 1.1rem;
-  border-radius: 20px;
-  background: var(--g-text);
-  color: var(--g-bg);
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
 .compose-prompt img,
 .post-avatar img {
   display: block;
@@ -2462,8 +2462,7 @@ label.setting-row {
 .post-title,
 .post-actions button,
 .post-posters button,
-.post-results button,
-.icon-btn {
+.post-results button {
   border: 0;
   background: none;
   color: inherit;
@@ -2589,8 +2588,7 @@ label.setting-row {
   margin-left: -0.7rem;
 }
 
-.post-actions button,
-.icon-btn {
+.post-actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2603,8 +2601,7 @@ label.setting-row {
   font-size: 0.875rem;
 }
 
-.post-actions button:hover,
-.icon-btn:hover {
+.post-actions button:hover {
   background: var(--g-surface-hover);
   color: var(--g-text);
 }
@@ -2772,30 +2769,52 @@ label.setting-row {
 }
 
 .title-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  margin: 1.25rem 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  max-width: 24rem;
+  margin: 0.75rem 0;
 }
 
-.title-actions .g-btn {
-  justify-content: center;
+.title-action {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  padding: 0.7rem 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.title-action:hover {
+  background: var(--g-surface-hover);
+}
+
+.title-action[aria-pressed="true"] .icon {
+  fill: currentColor;
 }
 
 .title-reminder {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0 1.1rem;
-  margin: -0.25rem 0 1rem;
+  margin-bottom: 1rem;
 }
 
 .title-reminder p {
-  flex: 1 1 100%;
+  flex: 1;
+  min-width: 0;
+}
+
+.title-reminder strong,
+.title-reminder p span {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .title-reminder p span {
-  display: block;
   color: var(--g-subtext);
 }
 
@@ -2874,14 +2893,6 @@ label.setting-row {
 /* Friends */
 #socialTab .user-list {
   gap: 0;
-}
-
-#socialTab .user-card {
-  padding: 0.75rem 0;
-  border: 0;
-  border-bottom: 1px solid var(--g-border);
-  border-radius: 0;
-  background: none;
 }
 
 #socialTab .search-box {
@@ -3096,11 +3107,6 @@ label.setting-row {
   .title-heading {
     font-size: 1.4rem;
   }
-
-  .title-actions .g-btn {
-    flex: 1 1 auto;
-    padding-inline: 0.75rem;
-  }
 }
 
 /* ==========================================================================
@@ -3301,12 +3307,6 @@ body:has(#landingPage[style*="block"]) {
   max-width: 30rem;
 }
 
-.story-note {
-  max-width: 34rem;
-  margin-top: 1.25rem;
-  color: var(--g-subtext);
-}
-
 .landing-social {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
@@ -3453,5 +3453,219 @@ a.landing-logo {
 
   .opening li {
     flex-basis: 146px;
+  }
+}
+
+/* ==========================================================================
+   Designed for a phone in one hand: icons, one line per thing, content first
+   ========================================================================== */
+.search-box .icon-btn {
+  margin-left: -0.75rem;
+}
+
+@media (max-width: 900px) {
+  #mainAppView .app-nav {
+    padding: 0.15rem 0.5rem env(safe-area-inset-bottom, 0px) !important;
+  }
+
+  #mainAppView .nav-tab {
+    min-height: 52px;
+    border-radius: 0 !important;
+  }
+
+  #mainAppView .nav-tab.active {
+    background: none !important;
+  }
+
+  #mainAppView .nav-tab .tab-icon {
+    width: 25px !important;
+    height: 25px !important;
+    stroke-width: 1.8 !important;
+    transform: none;
+  }
+
+  #mainAppView .nav-tab.active .tab-icon {
+    stroke-width: 2.6 !important;
+  }
+
+  /* The name stays for screen readers */
+  #mainAppView .nav-tab span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #mainAppView .header-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  #mainAppView .header-icon-btn svg {
+    width: 23px !important;
+    height: 23px !important;
+    stroke-width: 1.8;
+  }
+
+  #mainAppView .bell-btn.active {
+    background: none !important;
+  }
+
+  #mainAppView .user-profile-pill {
+    border: 0 !important;
+    background: none !important;
+  }
+
+  /* On a title, the bar's logo gives way to a back arrow */
+  #mainAppView:has(#detailsPage[style*="block"]) .header-back {
+    display: grid;
+    height: 40px;
+    margin-left: -0.5rem;
+    color: var(--g-text);
+  }
+
+  #mainAppView:has(#detailsPage[style*="block"]) .header-brand {
+    display: none !important;
+  }
+
+  .details-nav-bar {
+    display: none;
+  }
+
+  .section-header {
+    margin-bottom: 0.75rem;
+    padding: 0;
+    border: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  #mainAppView .media-grid:not(.activity-list-mode) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.1rem 0.6rem;
+  }
+
+  .title-card-poster {
+    margin-bottom: 0.45rem;
+  }
+
+  #mainAppView .title-card-name {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.875rem;
+    font-weight: 500;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .title-card-open > .title-card-meta {
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  /* Everything here is saved already; open a title to take it off */
+  #watchlist .save-btn {
+    display: none;
+  }
+
+  .search-container {
+    margin-bottom: 1.5rem;
+  }
+
+  .home-section {
+    margin-bottom: 1.75rem;
+  }
+
+  /* Where to watch: a row of logos to swipe, like an app shelf */
+  .watch-section {
+    margin: 1.25rem 0;
+  }
+
+  .watch-group {
+    padding: 0.75rem 0 0;
+    border: 0;
+  }
+
+  .watch-group h4 {
+    line-height: 1.4;
+  }
+
+  .watch-group ul {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 0.9rem;
+    margin: 0 -0.75rem;
+    padding: 0 0.75rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .watch-group li {
+    flex: 0 0 68px;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+    text-align: center;
+  }
+
+  .watch-group li span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .watch-group img {
+    width: 52px;
+    height: 52px;
+    border-radius: 13px;
+  }
+
+  .watch-credit {
+    border: 0;
+  }
+
+  /* Landing page */
+  .story {
+    display: block;
+    padding: 1.5rem 0 2.5rem;
+  }
+
+  .story img {
+    float: left;
+    width: 92px;
+    margin-right: 1rem;
+    border-radius: 12px;
+  }
+
+  .story h2 {
+    display: flow-root;
+    min-height: 138px;
+    margin-bottom: 1.25rem;
+    padding-top: 1.25rem;
+    font-size: 1.5rem;
+  }
+
+  .story ol {
+    clear: both;
+  }
+
+  .story li {
+    grid-template-columns: 6rem minmax(0, 1fr);
+    gap: 1rem;
+    padding: 0.6rem 0;
+    font-size: 1rem;
+  }
+
+  .story li strong {
+    font-size: 1rem;
+    line-height: 1.5;
+  }
+
+  .landing-social {
+    gap: 1.25rem;
+    padding: 2rem 0;
   }
 }

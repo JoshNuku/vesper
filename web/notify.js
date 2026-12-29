@@ -121,23 +121,35 @@ async function sendTestNotification() {
 }
 
 const PUSH_COPY = {
-  on: ['Notifications are on', 'Vesper tells this device about releases, reminders and friends.'],
-  off: ['Notifications are off', "Get told a week before a film or new season, on the day it's out, and when friends reply."],
-  blocked: ['Notifications are blocked', "Allow them for this site in your browser's settings, then come back."],
-  'install-first': ['Add Vesper to your Home Screen', 'On iPhone, tap Share, then Add to Home Screen. Open Vesper from there to turn on notifications.'],
-  unsupported: ["This browser can't show notifications", 'Your alerts are still kept in Vesper, under the bell.']
+  on: ['Notifications', 'On for this device'],
+  off: ['Notifications', 'Hear when your films are out'],
+  blocked: ['Notifications are blocked', "Allow them in your browser's settings for this site"],
+  'install-first': ['Add Vesper to your Home Screen', 'Tap Share, then Add to Home Screen, to get notifications'],
+  unsupported: ["This browser can't show notifications", 'Your alerts are still kept under the bell']
 };
+
+const rowIcon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+/* One line: a switch where this device can turn notifications on, or why not. */
+function pushRow(state, withTest = false) {
+  const [title, text] = PUSH_COPY[state];
+  const words = `${rowIcon('bell')}<span class="setting-text"><strong>${title}</strong><small>${text}</small></span>`;
+  if (state !== 'on' && state !== 'off') return `<div class="setting-row">${words}</div>`;
+  return `
+    <label class="setting-row">${words}
+      <span class="switch-control"><input type="checkbox" role="switch" onchange="this.checked ? turnOnNotifications() : turnOffNotifications()"${state === 'on' ? ' checked' : ''}><span class="switch-slider"></span></span>
+    </label>
+    ${state === 'on' && withTest ? `<button type="button" class="setting-row" onclick="sendTestNotification()">${rowIcon('send')}<span class="setting-text"><strong>Send a test</strong></span></button>` : ''}`;
+}
 
 /* Fills every [data-push] box: Settings, the welcome screen and the inbox. */
 async function showPushState() {
   const state = await devicePushState();
-  const [title, text] = PUSH_COPY[state];
   document.querySelectorAll('[data-push]').forEach(box => {
+    const hadFocus = box.contains(document.activeElement);
     box.hidden = box.dataset.push === 'unless-on' && state === 'on';
-    box.innerHTML = `
-      <div><strong>${title}</strong><p>${text}</p></div>
-      ${state === 'off' ? '<button type="button" class="g-btn" onclick="turnOnNotifications()">Turn on</button>' : ''}
-      ${state === 'on' ? '<button type="button" class="g-btn g-btn-secondary" onclick="sendTestNotification()">Test</button><button type="button" class="g-btn g-btn-secondary" onclick="turnOffNotifications()">Turn off</button>' : ''}`;
+    box.innerHTML = pushRow(state, box.dataset.push === 'settings');
+    if (hadFocus) box.querySelector('input')?.focus();
   });
 }
 
@@ -221,5 +233,5 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { pushState, timeAgo, placeFromUrl };
+  module.exports = { pushState, pushRow, timeAgo, placeFromUrl };
 }
