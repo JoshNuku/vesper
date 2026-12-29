@@ -1,5 +1,6 @@
 """The only place Vesper sends push notifications from."""
 import base64
+import os
 import re
 
 import requests
@@ -20,15 +21,24 @@ def _header(text):
     return f"=?UTF-8?B?{base64.b64encode(text.encode('utf-8')).decode('ascii')}?="
 
 
-def send(topic, title, message, tags="clapper,popcorn", priority="urgent"):
+def title_url(media_type, tmdb_id):
+    """Link that opens a title in Vesper. Render sets RENDER_EXTERNAL_URL itself."""
+    base = os.getenv("RENDER_EXTERNAL_URL")
+    return f"{base.rstrip('/')}/?title={media_type}-{tmdb_id}" if base else None
+
+
+def send(topic, title, message, tags="clapper,popcorn", priority="urgent", click=None):
     """Return True only if ntfy accepted the notification."""
     if not valid_topic(topic):
         return False
+    headers = {"Title": _header(title), "Priority": priority, "Tags": tags}
+    if click:
+        headers["Click"] = click
     try:
         response = requests.post(
             f"{NTFY_URL}/{topic}",
             data=message.encode("utf-8"),
-            headers={"Title": _header(title), "Priority": priority, "Tags": tags},
+            headers=headers,
             timeout=10,
         )
     except Exception as e:

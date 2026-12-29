@@ -17,8 +17,8 @@ TMDB_API_KEY = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
 DEFAULT_NTFY_TOPIC = os.getenv("NTFY_TOPIC", "vesper-cinema-updates")
 SEND_TEST = os.getenv("SEND_TEST", "").lower() in ("true", "1", "yes") or "--test" in sys.argv
 
-def send_push_notification(title: str, message_body: str, topic: str = DEFAULT_NTFY_TOPIC, priority: str = "urgent", tags: str = "clapper,tv"):
-    return ntfy.send(topic or DEFAULT_NTFY_TOPIC, f"Release Alert: {title}", message_body, tags=tags, priority=priority)
+def send_push_notification(title: str, message_body: str, topic: str = DEFAULT_NTFY_TOPIC, priority: str = "urgent", tags: str = "clapper,tv", click: str = None):
+    return ntfy.send(topic or DEFAULT_NTFY_TOPIC, f"Release Alert: {title}", message_body, tags=tags, priority=priority, click=click)
 
 def calculate_days_until(target_date_str: str):
     try:
@@ -28,7 +28,7 @@ def calculate_days_until(target_date_str: str):
     except Exception:
         return None
 
-def alert_once(user_id, tmdb_id, title, release_format, release_date_str, topic):
+def alert_once(user_id, tmdb_id, media_type, title, release_format, release_date_str, topic):
     """Send a countdown alert unless this user already had it."""
     days = calculate_days_until(release_date_str)
     if days not in (0, 1, 3, 7):
@@ -38,13 +38,14 @@ def alert_once(user_id, tmdb_id, title, release_format, release_date_str, topic)
         return False
     sent = False
     try:
-        sent = process_release_alert(title, release_format, release_date_str, topic=topic)
+        sent = process_release_alert(title, release_format, release_date_str, topic=topic,
+                                     click=ntfy.title_url(media_type, tmdb_id))
     finally:
         if not sent:
             release_alert(user_id, key)
     return sent
 
-def process_release_alert(title: str, release_format: str, release_date_str: str, topic: str = DEFAULT_NTFY_TOPIC):
+def process_release_alert(title: str, release_format: str, release_date_str: str, topic: str = DEFAULT_NTFY_TOPIC, click: str = None):
     days = calculate_days_until(release_date_str)
     if days is None:
         return False
@@ -54,6 +55,7 @@ def process_release_alert(title: str, release_format: str, release_date_str: str
             title,
             f"🎉 RELEASE DAY: '{title}' ({release_format}) is officially out today ({release_date_str})!",
             topic=topic,
+            click=click,
             priority="urgent",
             tags="tada,clapper"
         )
@@ -62,6 +64,7 @@ def process_release_alert(title: str, release_format: str, release_date_str: str
             title,
             f"⏰ RELEASING TOMORROW: '{title}' ({release_format}) releases tomorrow ({release_date_str})!",
             topic=topic,
+            click=click,
             priority="urgent",
             tags="alarm_clock,clapper"
         )
@@ -70,6 +73,7 @@ def process_release_alert(title: str, release_format: str, release_date_str: str
             title,
             f"📅 3 DAYS LEFT: '{title}' ({release_format}) releases in 3 days ({release_date_str})!",
             topic=topic,
+            click=click,
             priority="urgent",
             tags="calendar,clapper"
         )
@@ -78,6 +82,7 @@ def process_release_alert(title: str, release_format: str, release_date_str: str
             title,
             f"🗓️ 7 DAYS AWAY: '{title}' ({release_format}) releases in 1 week on {release_date_str}!",
             topic=topic,
+            click=click,
             priority="urgent",
             tags="calendar,clapper"
         )
@@ -118,7 +123,7 @@ def check_releases_for_user(user_id='default_user', topic=DEFAULT_NTFY_TOPIC, us
                             if rel_date:
                                 release_name = "Cinema Release" if rel_type == 3 else ("Digital Release" if rel_type == 4 else None)
                                 if release_name:
-                                    sent = alert_once(user_id, tmdb_id, title, release_name, rel_date, topic)
+                                    sent = alert_once(user_id, tmdb_id, media_type, title, release_name, rel_date, topic)
                                     if sent:
                                         found_alerts = True
                                         notifications_sent += 1
@@ -148,7 +153,7 @@ def check_releases_for_user(user_id='default_user', topic=DEFAULT_NTFY_TOPIC, us
                     print(f"      ↳ Next Episode: {format_name} on {air_date}")
 
                     if air_date:
-                        sent = alert_once(user_id, tmdb_id, title, format_name, air_date, topic)
+                        sent = alert_once(user_id, tmdb_id, media_type, title, format_name, air_date, topic)
                         if sent:
                             notifications_sent += 1
                 else:

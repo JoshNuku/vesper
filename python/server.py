@@ -5,6 +5,7 @@ import re
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timezone
 
 import requests
 
@@ -22,6 +23,7 @@ if os.path.exists(env_path):
                 os.environ.setdefault(k.strip(), v.strip())
 
 import ntfy  # noqa: E402
+import titles  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
 from db import (  # noqa: E402
     init_db, get_db_status, load_watchlist, add_to_watchlist, remove_from_watchlist,
@@ -200,7 +202,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
 
     def details(self, me, q):
         media_type, media_id = require_media_type(q.get('type', 'movie')), require_id(q.get('id'), 'id')
-        return self._tmdb(f"{media_type}/{media_id}", append_to_response="credits,release_dates,recommendations")
+        return self._tmdb(f"{media_type}/{media_id}", append_to_response="credits,release_dates,watch/providers")
 
     def recommendations(self, me, q):
         media_type, media_id = require_media_type(q.get('type', 'movie')), require_id(q.get('id'), 'id')
@@ -260,6 +262,16 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not can_view_watchlist(me['uid'], owner):
             raise HttpError(403, "This watchlist is private.")
         return load_watchlist(owner)
+
+    def upcoming(self, me, q):
+        return titles.upcoming(load_watchlist(me['uid']), tmdb_get, datetime.now(timezone.utc).date())
+
+    def for_you(self, me, q):
+        scores = {r['tmdb_id']: r['score'] or titles.UNRATED_SCORE for r in get_ratings(user_id=me['uid'])}
+        try:
+            return titles.recommend(load_watchlist(me['uid']), scores, tmdb_get)
+        except titles.Unavailable:
+            raise HttpError(502, "The movie database isn't responding. Please try again.")
 
     def add_title(self, me, body):
         item = body.get('item')
@@ -406,6 +418,8 @@ GET_ROUTES = {
     '/api/users/search': (CustomHandler.find_users, False),
     '/api/connections': (CustomHandler.connections, False),
     '/api/watchlist': (CustomHandler.watchlist, False),
+    '/api/upcoming': (CustomHandler.upcoming, False),
+    '/api/for-you': (CustomHandler.for_you, False),
     '/api/ratings': (CustomHandler.ratings, False),
     '/api/comments': (CustomHandler.comments, False),
     '/api/reminders': (CustomHandler.reminders, False),
@@ -447,6 +461,7 @@ def process_pending_reminders():
                 f"⏰ Time to Watch: {rem['media_title']}",
                 rem.get('note') or f"Your scheduled watch reminder for '{rem['media_title']}' is here! Enjoy the show.",
                 tags="alarm_clock,movie_camera",
+                click=ntfy.title_url(rem['media_type'], rem['tmdb_id']),
             )
             if delivered:
                 mark_reminder_sent(rem['id'])

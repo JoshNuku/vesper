@@ -57,7 +57,7 @@ class SignInTest(ServerTestCase):
         calls = [("GET", p) for p in (
             "/api/watchlist?user_id=ann", "/api/user/profile?uid=ann", "/api/users/search", "/api/connections?user_id=ann",
             "/api/ratings?tmdb_id=1", "/api/comments?tmdb_id=1", "/api/reminders?user_id=ann",
-            "/api/user/activity?user_id=ann")]
+            "/api/user/activity?user_id=ann", "/api/upcoming", "/api/for-you")]
         calls += [("POST", p) for p in (
             "/api/user/sync", "/api/user/settings", "/api/ntfy/test", "/api/watchlist", "/api/watchlist/remove",
             "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
@@ -206,3 +206,27 @@ class PushTest(ServerTestCase):
                               {"reminder_id": rid, "remind_at": "2031-01-01T02:00:00+02:00", "note": "n"}, "ann")
         self.assertEqual(status, 200)
         self.assertEqual(db.get_user_reminders("ann")[0]["remind_at"], "2031-01-01T00:00:00Z")
+
+
+class ListsTest(ServerTestCase):
+    def test_lists_are_built_from_my_titles_only(self):
+        db.add_to_watchlist({"tmdb_id": 5, "title": "Mine", "type": "tv"}, "ann")
+        db.add_to_watchlist({"tmdb_id": 6, "title": "Theirs", "type": "tv"}, "bob")
+        server.titles.clear_cache()
+        soon = str((datetime.now(timezone.utc) + timedelta(days=2)).date())
+        self.tmdb.return_value = {"next_episode_to_air": {"air_date": soon, "season_number": 1, "episode_number": 1},
+                                  "results": [{"id": 9, "name": "New"}]}
+        status, soon_list = self.call("GET", "/api/upcoming", user="ann")
+        self.assertEqual((status, [i["title"] for i in soon_list]), (200, ["Mine"]))
+        status, for_you = self.call("GET", "/api/for-you", user="ann")
+        self.assertEqual((status, for_you[0]["id"], for_you[0]["because"]), (200, 9, ["Mine"]))
+
+    def test_details_ask_for_watch_providers(self):
+        self.call("GET", "/api/details?type=tv&id=1")
+        self.assertIn("watch/providers", self.tmdb.call_args.kwargs["append_to_response"])
+
+    def test_reminder_push_opens_the_title(self):
+        db.add_custom_reminder("ann", 5, "X", "tv", "", "2020-01-01T00:00Z")
+        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://v.test"}):
+            server.process_pending_reminders()
+        self.assertEqual(self.send.call_args.kwargs["click"], "https://v.test/?title=tv-5")

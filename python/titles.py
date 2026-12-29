@@ -1,0 +1,108 @@
+"""Builds the Coming up and For You lists from TMDB data."""
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+
+UPCOMING_DAYS = 30
+UPCOMING_LIMIT = 6
+CACHE_SECONDS = 6 * 3600
+RECENT_TITLES = 10
+MAX_SEEDS = 5
+MAX_SUGGESTIONS = 20
+UNRATED_SCORE = 3
+# TMDB release types: 2 and 3 are cinemas (limited and wide), 4 is digital
+MOVIE_RELEASES = {2: "In cinemas (US)", 3: "In cinemas (US)", 4: "Digital release (US)"}
+
+_dates_cache = {}
+
+
+class Unavailable(Exception):
+    """TMDB answered none of the lookups."""
+
+
+def clear_cache():
+    _dates_cache.clear()
+
+
+def _movie_dates(details):
+    for country in (details.get("release_dates") or {}).get("results", []):
+        if country.get("iso_3166_1") == "US":
+            return [(r["release_date"][:10], MOVIE_RELEASES[r["type"]])
+                    for r in country.get("release_dates", [])
+                    if r.get("type") in MOVIE_RELEASES and r.get("release_date")]
+    return []
+
+
+def _episode_dates(details):
+    episode = details.get("next_episode_to_air")
+    if not episode or not episode.get("air_date"):
+        return []
+    return [(episode["air_date"], f"Season {episode.get('season_number')}, episode {episode.get('episode_number')}")]
+
+
+def _release_dates(item, get):
+    kind = "tv" if item.get("type") == "tv" else "movie"
+    key = (kind, item["tmdb_id"])
+    saved = _dates_cache.get(key)
+    if saved and time.monotonic() < saved[0]:
+        return saved[1]
+    if kind == "tv":
+        dates = _episode_dates(get(f"tv/{item['tmdb_id']}"))
+    else:
+        dates = _movie_dates(get(f"movie/{item['tmdb_id']}", append_to_response="release_dates"))
+    _dates_cache[key] = (time.monotonic() + CACHE_SECONDS, dates)
+    return dates
+
+
+def _try_each(work, items):
+    """Run work(item) for every item at once. A failure gives None for that item only."""
+    def attempt(item):
+        try:
+            return work(item)
+        except Exception as e:
+            print(f"[TMDB ERROR] {item.get('type')}/{item.get('tmdb_id')}: {type(e).__name__}")
+            return None
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(attempt, items))
+
+
+def upcoming(items, get, today):
+    """Each title's next release within the window, soonest first."""
+    first, last = today, today + timedelta(days=UPCOMING_DAYS)
+    found = []
+    for item, dates in zip(items, _try_each(lambda i: _release_dates(i, get), items)):
+        due = [(day, label) for day, label in dates or [] if first <= date.fromisoformat(day) <= last]
+        if due:
+            day, label = min(due)
+            found.append({
+                "tmdb_id": item["tmdb_id"], "type": item.get("type"), "title": item.get("title"),
+                "poster_path": item.get("poster_path"), "date": day, "label": label,
+            })
+    return sorted(found, key=lambda f: f["date"])[:UPCOMING_LIMIT]
+
+
+def recommend(items, scores, get):
+    """Suggestions shared by the most seeds come first. Items must be newest first."""
+    seeds = sorted(items[:RECENT_TITLES], key=lambda i: -scores.get(i["tmdb_id"], UNRATED_SCORE))[:MAX_SEEDS]
+    if not seeds:
+        return []
+
+    def kind(item):
+        return "tv" if item.get("type") == "tv" else "movie"
+
+    answers = _try_each(lambda s: get(f"{kind(s)}/{s['tmdb_id']}/recommendations"), seeds)
+    if all(answer is None for answer in answers):
+        raise Unavailable()
+
+    saved = {i["tmdb_id"] for i in items}
+    suggestions = {}
+    for seed, answer in zip(seeds, answers):
+        for result in (answer or {}).get("results", []):
+            if result["id"] in saved:
+                continue
+            entry = suggestions.setdefault(result["id"], {"media_type": kind(seed), **result, "because": []})
+            entry["because"].append(seed.get("title"))
+    ranked = sorted(suggestions.values(), key=lambda s: (-len(s["because"]), -(s.get("vote_average") or 0)))
+    return ranked[:MAX_SUGGESTIONS]
