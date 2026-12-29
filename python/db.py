@@ -1,10 +1,10 @@
 import os
-import json
+import secrets
 import sqlite3
+from datetime import datetime, timezone
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "media_tracker.db")
-WATCHLIST_FILE = os.path.join(BASE_DIR, "watchlist.json")
 
 def get_db_url():
     url = os.getenv("DATABASE_URL")
@@ -52,6 +52,27 @@ def get_connection():
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         return conn
+
+def _sql(query):
+    """Queries are written with SQLite's ? placeholders; Postgres wants %s."""
+    return query.replace("?", "%s") if get_db_url() else query
+
+def new_topic():
+    """ntfy topics work like passwords, so they must not be guessable."""
+    return f"vesper-{secrets.token_urlsafe(18)}"
+
+def to_utc(value):
+    """Normalise an ISO time to 'YYYY-MM-DD HH:MM:SS' in UTC. No zone means UTC."""
+    parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+def utc_for_api(value):
+    try:
+        return to_utc(value).replace(" ", "T") + "Z"
+    except ValueError:
+        return str(value)
 
 def clean_float(val):
     if val is None or val == "" or val == "N/A" or val == "null":
@@ -352,7 +373,17 @@ def init_db():
                 );
             """)
 
-        # 7. Safe Unique Index Migrations (ensures ON CONFLICT works even on upgraded schemas)
+        # 7. Alerts already sent, so overlapping checks cannot repeat them
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sent_alerts (
+                user_id VARCHAR(128) NOT NULL,
+                alert_key VARCHAR(255) NOT NULL,
+                sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, alert_key)
+            );
+        """)
+
+        # 8. Safe Unique Index Migrations (ensures ON CONFLICT works even on upgraded schemas)
         try:
             cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS watchlist_user_tmdb_uq_idx ON watchlist (user_id, tmdb_id);")
             cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS ratings_user_tmdb_uq_idx ON ratings (user_id, tmdb_id);")
@@ -361,46 +392,6 @@ def init_db():
             print("[DB NOTICE] Index setup notice:", e)
 
         conn.commit()
-
-        # Migrate existing watchlist.json to DB if DB watchlist for default_user is empty
-        if os.path.exists(WATCHLIST_FILE):
-            cursor.execute("SELECT COUNT(*) FROM watchlist WHERE user_id = 'default_user';")
-            count_res = cursor.fetchone()
-            count = count_res[0] if count_res else 0
-            if count == 0:
-                with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
-                    items = json.load(f)
-                    for item in items:
-                        v_avg = clean_float(item.get("vote_average"))
-                        if db_url:
-                            cursor.execute("""
-                                INSERT INTO watchlist (user_id, tmdb_id, type, title, poster_path, vote_average, release_year, overview)
-                                VALUES ('default_user', %s, %s, %s, %s, %s, %s, %s)
-                                ON CONFLICT (user_id, tmdb_id) DO NOTHING;
-                            """, (
-                                int(item.get("tmdb_id")),
-                                str(item.get("type", "movie")),
-                                str(item.get("title", "")),
-                                str(item.get("poster_path") or ""),
-                                v_avg,
-                                str(item.get("release_year") or ""),
-                                str(item.get("overview") or "")
-                            ))
-                        else:
-                            cursor.execute("""
-                                INSERT OR IGNORE INTO watchlist (user_id, tmdb_id, type, title, poster_path, vote_average, release_year, overview)
-                                VALUES ('default_user', ?, ?, ?, ?, ?, ?, ?);
-                            """, (
-                                int(item.get("tmdb_id")),
-                                str(item.get("type", "movie")),
-                                str(item.get("title", "")),
-                                str(item.get("poster_path") or ""),
-                                v_avg,
-                                str(item.get("release_year") or ""),
-                                str(item.get("overview") or "")
-                            ))
-                    conn.commit()
-                print("[SUCCESS] Migrated watchlist.json into Database!")
 
         # Migrate old mediatracker- ntfy topics to vesper-
         try:
@@ -429,7 +420,10 @@ def get_user(uid):
         if not row:
             return None
         if hasattr(row, 'keys'):
-            return dict(row)
+            user = dict(row)
+            user["is_public"] = bool(user["is_public"])
+            user["onboarded"] = bool(user["onboarded"])
+            return user
         else:
             return {
                 "uid": row[0],
@@ -453,7 +447,7 @@ def upsert_user(uid, email, display_name=None, photo_url=None):
         conn = get_connection()
         cursor = conn.cursor()
         existing = get_user(uid)
-        default_topic = f"vesper-{uid[:8]}"
+        default_topic = new_topic()
         if not existing:
             if db_url:
                 cursor.execute("""
@@ -554,9 +548,6 @@ def load_watchlist(user_id='default_user'):
         return watchlist
     except Exception as e:
         print("[DB ERROR] load_watchlist failed:", e)
-        if user_id == 'default_user' and os.path.exists(WATCHLIST_FILE):
-            with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
         return []
 
 def add_to_watchlist(item, user_id='default_user'):
@@ -627,103 +618,28 @@ def remove_from_watchlist(tmdb_id, user_id='default_user'):
         print("[DB ERROR] remove_from_watchlist failed:", e)
         return False
 
-def save_watchlist(watchlist_data, user_id='default_user'):
-    if not isinstance(watchlist_data, list):
-        return False
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        if db_url:
-            cursor.execute("DELETE FROM watchlist WHERE user_id = %s;", (user_id,))
-            for item in watchlist_data:
-                if not isinstance(item, dict):
-                    continue
-                raw_id = item.get("tmdb_id") or item.get("id") or item.get("tmdbId")
-                if raw_id is None or raw_id == "" or raw_id == "NaN" or str(raw_id).lower() == "none":
-                    continue
-                tmdb_id = int(raw_id)
-                v_avg = clean_float(item.get("vote_average"))
-                media_type = str(item.get("type") or item.get("media_type") or "movie")
-                title = str(item.get("title") or item.get("name") or "Untitled")
-                poster_path = str(item.get("poster_path") or "")
-                raw_rel = item.get("release_year") or item.get("release_date") or ""
-                release_year = str(raw_rel)[:4] if raw_rel else ""
-                overview = str(item.get("overview") or "")
-                status = str(item.get("status", "plan_to_watch"))
-
-                cursor.execute("""
-                    INSERT INTO watchlist (user_id, tmdb_id, type, title, poster_path, vote_average, release_year, overview, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (user_id, tmdb_id) DO UPDATE SET
-                        type = EXCLUDED.type,
-                        title = EXCLUDED.title,
-                        poster_path = EXCLUDED.poster_path,
-                        vote_average = EXCLUDED.vote_average,
-                        release_year = EXCLUDED.release_year,
-                        overview = EXCLUDED.overview,
-                        status = EXCLUDED.status;
-                """, (user_id, tmdb_id, media_type, title, poster_path, v_avg, release_year, overview, status))
-        else:
-            cursor.execute("DELETE FROM watchlist WHERE user_id = ?;", (user_id,))
-            for item in watchlist_data:
-                if not isinstance(item, dict):
-                    continue
-                raw_id = item.get("tmdb_id") or item.get("id") or item.get("tmdbId")
-                if raw_id is None or raw_id == "" or raw_id == "NaN" or str(raw_id).lower() == "none":
-                    continue
-                tmdb_id = int(raw_id)
-                v_avg = clean_float(item.get("vote_average"))
-                media_type = str(item.get("type") or item.get("media_type") or "movie")
-                title = str(item.get("title") or item.get("name") or "Untitled")
-                poster_path = str(item.get("poster_path") or "")
-                raw_rel = item.get("release_year") or item.get("release_date") or ""
-                release_year = str(raw_rel)[:4] if raw_rel else ""
-                overview = str(item.get("overview") or "")
-                status = str(item.get("status", "plan_to_watch"))
-
-                cursor.execute("""
-                    INSERT OR REPLACE INTO watchlist (user_id, tmdb_id, type, title, poster_path, vote_average, release_year, overview, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """, (user_id, tmdb_id, media_type, title, poster_path, v_avg, release_year, overview, status))
-
-        conn.commit()
-        conn.close()
-        print(f"[SUCCESS] Saved {len(watchlist_data)} item(s) to Database for {user_id}!")
-    except Exception as e:
-        print("[DB ERROR] save_watchlist failed:", e)
-        raise e
-
-    if user_id == 'default_user':
-        try:
-            with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
-                json.dump(watchlist_data, f, indent=2)
-        except Exception:
-            pass
-
 def get_public_users(current_uid=None, query=None):
     db_url = get_db_url()
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        sql = "SELECT uid, display_name, photo_url, ntfy_topic FROM users WHERE is_public = TRUE" if db_url else "SELECT uid, display_name, photo_url, ntfy_topic FROM users WHERE (is_public = 1 OR is_public = true)"
+        sql = "SELECT uid, display_name, photo_url FROM users WHERE is_public = TRUE" if db_url else "SELECT uid, display_name, photo_url FROM users WHERE (is_public = 1 OR is_public = true)"
         params = []
         if current_uid:
             sql += " AND uid != %s" if db_url else " AND uid != ?"
             params.append(current_uid)
         if query:
-            sql += " AND (LOWER(display_name) LIKE %s OR LOWER(email) LIKE %s)" if db_url else " AND (LOWER(display_name) LIKE ? OR LOWER(email) LIKE ?)"
-            q_like = f"%{query.lower()}%"
-            params.extend([q_like, q_like])
+            sql += " AND LOWER(display_name) LIKE %s" if db_url else " AND LOWER(display_name) LIKE ?"
+            params.append(f"%{query.lower()}%")
         sql += " ORDER BY display_name ASC LIMIT 50;"
         cursor.execute(sql, tuple(params))
         rows = cursor.fetchall()
         users = []
         for r in rows:
             if isinstance(r, dict) or hasattr(r, 'keys'):
-                users.append({"uid": r["uid"], "display_name": r["display_name"], "photo_url": r["photo_url"], "ntfy_topic": r["ntfy_topic"]})
+                users.append({"uid": r["uid"], "display_name": r["display_name"], "photo_url": r["photo_url"]})
             else:
-                users.append({"uid": r[0], "display_name": r[1], "photo_url": r[2], "ntfy_topic": r[3]})
+                users.append({"uid": r[0], "display_name": r[1], "photo_url": r[2]})
         conn.close()
         return users
     except Exception as e:
@@ -766,7 +682,33 @@ def get_user_connections(user_id):
         print("[DB ERROR] get_user_connections failed:", e)
         return []
 
+def are_connected(a, b):
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(_sql("""
+            SELECT 1 FROM connections
+            WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?);
+        """), (a, b, b, a))
+        return cursor.fetchone() is not None
+    finally:
+        conn.close()
+
+def can_view_watchlist(viewer, owner):
+    if viewer == owner:
+        return True
+    user = get_user(owner)
+    return bool(user) and (user["is_public"] or are_connected(viewer, owner))
+
 def manage_connection(requester_id, receiver_id, action="request"):
+    if action == "request":
+        if requester_id == receiver_id:
+            return False
+        if are_connected(requester_id, receiver_id):
+            return True
+        receiver = get_user(receiver_id)
+        if not receiver or not receiver["is_public"]:
+            return False
     db_url = get_db_url()
     try:
         conn = get_connection()
@@ -1030,7 +972,31 @@ def get_user_activity(user_id):
             
     return {"ratings": ratings, "comments": comments}
 
+def claim_alert(user_id, alert_key):
+    """True for exactly one caller, who should then send the alert."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(_sql(
+            "INSERT INTO sent_alerts (user_id, alert_key) VALUES (?, ?) ON CONFLICT (user_id, alert_key) DO NOTHING;"
+        ), (user_id, alert_key))
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+def release_alert(user_id, alert_key):
+    """Give up a claim after a failed send, so the next check retries."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(_sql("DELETE FROM sent_alerts WHERE user_id = ? AND alert_key = ?;"), (user_id, alert_key))
+        conn.commit()
+    finally:
+        conn.close()
+
 def add_custom_reminder(user_id, tmdb_id, media_title, media_type='movie', poster_path='', remind_at='', note=''):
+    remind_at = to_utc(remind_at)
     db_url = get_db_url()
     try:
         conn = get_connection()
@@ -1057,7 +1023,7 @@ def add_custom_reminder(user_id, tmdb_id, media_title, media_type='movie', poste
             "media_title": media_title,
             "media_type": media_type,
             "poster_path": poster_path,
-            "remind_at": remind_at,
+            "remind_at": utc_for_api(remind_at),
             "note": note,
             "is_sent": False
         }
@@ -1091,14 +1057,14 @@ def get_user_reminders(user_id):
                 reminders.append({
                     "id": r["id"], "user_id": r["user_id"], "tmdb_id": r["tmdb_id"],
                     "media_title": r["media_title"], "media_type": r["media_type"],
-                    "poster_path": r["poster_path"], "remind_at": str(r["remind_at"]),
+                    "poster_path": r["poster_path"], "remind_at": utc_for_api(r["remind_at"]),
                     "note": r["note"], "is_sent": bool(r["is_sent"]), "created_at": str(r["created_at"])
                 })
             else:
                 reminders.append({
                     "id": r[0], "user_id": r[1], "tmdb_id": r[2],
                     "media_title": r[3], "media_type": r[4],
-                    "poster_path": r[5], "remind_at": str(r[6]),
+                    "poster_path": r[5], "remind_at": utc_for_api(r[6]),
                     "note": r[7], "is_sent": bool(r[8]), "created_at": str(r[9])
                 })
         conn.close()
@@ -1107,10 +1073,21 @@ def get_user_reminders(user_id):
         print("[DB ERROR] get_user_reminders failed:", e)
         return []
 
+def update_custom_reminder(reminder_id, user_id, remind_at, note=''):
+    remind_at = to_utc(remind_at)
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(_sql(
+            "UPDATE custom_reminders SET remind_at = ?, note = ? WHERE id = ? AND user_id = ? AND NOT is_sent;"
+        ), (remind_at, str(note or ''), int(reminder_id), user_id))
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
 def get_due_reminders():
-    from datetime import datetime
-    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    now_t = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     db_url = get_db_url()
     try:
         conn = get_connection()
@@ -1119,14 +1096,14 @@ def get_due_reminders():
             cursor.execute("""
                 SELECT id, user_id, tmdb_id, media_title, media_type, poster_path, remind_at, note
                 FROM custom_reminders
-                WHERE is_sent = FALSE AND (remind_at <= %s OR remind_at <= %s);
-            """, (now_iso, now_t))
+                WHERE is_sent = FALSE AND remind_at <= %s;
+            """, (now,))
         else:
             cursor.execute("""
                 SELECT id, user_id, tmdb_id, media_title, media_type, poster_path, remind_at, note
                 FROM custom_reminders
-                WHERE is_sent = 0 AND (remind_at <= ? OR remind_at <= ?);
-            """, (now_iso, now_t))
+                WHERE is_sent = 0 AND REPLACE(remind_at, 'T', ' ') <= ?;
+            """, (now,))
         rows = cursor.fetchall()
         due = []
         for r in rows:

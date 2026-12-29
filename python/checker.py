@@ -9,15 +9,12 @@ if hasattr(sys.stdout, 'reconfigure'):
     except Exception:
         pass
 
-from db import init_db, load_watchlist, get_connection, get_db_url
+from db import init_db, load_watchlist, get_connection, claim_alert, release_alert
 
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
 TMDB_API_KEY = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
 DEFAULT_NTFY_TOPIC = os.getenv("NTFY_TOPIC", "vesper-cinema-updates")
 SEND_TEST = os.getenv("SEND_TEST", "").lower() in ("true", "1", "yes") or "--test" in sys.argv
-
-# Ensure DB is initialized
-init_db()
 
 def send_push_notification(title: str, message_body: str, topic: str = DEFAULT_NTFY_TOPIC, priority: str = "urgent", tags: str = "clapper,tv"):
     if not topic:
@@ -52,6 +49,22 @@ def calculate_days_until(target_date_str: str):
         return (target - today).days
     except Exception:
         return None
+
+def alert_once(user_id, tmdb_id, title, release_format, release_date_str, topic):
+    """Send a countdown alert unless this user already had it."""
+    days = calculate_days_until(release_date_str)
+    if days not in (0, 1, 3, 7):
+        return False
+    key = f"{tmdb_id}:{release_format}:{release_date_str}:{days}"[:255]
+    if not claim_alert(user_id, key):
+        return False
+    sent = False
+    try:
+        sent = process_release_alert(title, release_format, release_date_str, topic=topic)
+    finally:
+        if not sent:
+            release_alert(user_id, key)
+    return sent
 
 def process_release_alert(title: str, release_format: str, release_date_str: str, topic: str = DEFAULT_NTFY_TOPIC):
     days = calculate_days_until(release_date_str)
@@ -127,7 +140,7 @@ def check_releases_for_user(user_id='default_user', topic=DEFAULT_NTFY_TOPIC, us
                             if rel_date:
                                 release_name = "Cinema Release" if rel_type == 3 else ("Digital Release" if rel_type == 4 else None)
                                 if release_name:
-                                    sent = process_release_alert(title, release_name, rel_date, topic=topic)
+                                    sent = alert_once(user_id, tmdb_id, title, release_name, rel_date, topic)
                                     if sent:
                                         found_alerts = True
                                         notifications_sent += 1
@@ -157,7 +170,7 @@ def check_releases_for_user(user_id='default_user', topic=DEFAULT_NTFY_TOPIC, us
                     print(f"      ↳ Next Episode: {format_name} on {air_date}")
 
                     if air_date:
-                        sent = process_release_alert(title, format_name, air_date, topic=topic)
+                        sent = alert_once(user_id, tmdb_id, title, format_name, air_date, topic)
                         if sent:
                             notifications_sent += 1
                 else:
@@ -185,7 +198,6 @@ def check_releases():
         )
 
     total_sent = 0
-    checked_uids = set()
 
     # 1. Check for all registered users in database
     try:
@@ -200,14 +212,9 @@ def check_releases():
             display_name = u[1] if not isinstance(u, dict) and not hasattr(u, 'keys') else u["display_name"]
             ntfy_topic = (u[2] if not isinstance(u, dict) and not hasattr(u, 'keys') else u["ntfy_topic"]) or DEFAULT_NTFY_TOPIC
 
-            checked_uids.add(uid)
             total_sent += check_releases_for_user(user_id=uid, topic=ntfy_topic, user_name=display_name)
     except Exception as e:
         print("[ERROR] Failed to fetch users for release check:", e)
-
-    # 2. Check default_user if not already checked
-    if 'default_user' not in checked_uids:
-        total_sent += check_releases_for_user(user_id='default_user', topic=DEFAULT_NTFY_TOPIC, user_name="Guest User")
 
     print(f"\n==================================================")
     print(f"✅ Check complete. Total release notifications sent today: {total_sent}")
@@ -215,4 +222,5 @@ def check_releases():
     return total_sent
 
 if __name__ == "__main__":
+    init_db()
     check_releases()

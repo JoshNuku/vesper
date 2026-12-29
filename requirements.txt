@@ -1,2 +1,3 @@
 requests>=2.31.0
 psycopg2-binary>=2.9.9; sys_platform != 'win32' or python_version < '3.14'
+google-auth>=2.29.0

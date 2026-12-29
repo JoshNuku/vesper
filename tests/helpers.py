@@ -1,0 +1,31 @@
+"""Shared setup: each test gets its own SQLite file and no real network."""
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+
+os.environ.pop("DATABASE_URL", None)
+os.environ.pop("SEND_TEST", None)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
+
+import db  # noqa: E402
+
+
+class DbTestCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self._old_path = db.DB_PATH
+        db.DB_PATH = os.path.join(folder.name, "test.db")
+        self.addCleanup(setattr, db, "DB_PATH", self._old_path)
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+        db.init_db()
+
+    def add_user(self, uid, name=None, public=True):
+        db.upsert_user(uid, f"{uid}@example.test", name or uid, "")
+        db.update_user_settings(uid, is_public=public)
+        return db.get_user(uid)
