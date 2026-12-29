@@ -864,23 +864,6 @@ input:focus {
     margin-bottom: 1.5rem;
   }
 
-  .search-box {
-    flex-direction: column;
-    align-items: stretch;
-    border-radius: 16px;
-    padding: 0.6rem;
-  }
-
-  .search-box input {
-    padding: 0.5rem;
-    width: 100%;
-    font-size: 16px !important;
-  }
-
-  .search-box .g-btn {
-    width: 100%;
-  }
-
   .section-header {
     flex-direction: column;
     align-items: flex-start;
@@ -1551,7 +1534,7 @@ input:focus {
 
 .onboarding-step-pill.active .step-num {
   background: var(--g-blue);
-  color: #fff;
+  color: var(--g-bg);
 }
 
 .onboarding-step-pill.completed {
@@ -1942,22 +1925,6 @@ input:focus {
 
 .quick-card:hover .quick-card-arrow {
   transform: translateX(4px);
-}
-
-.g-btn-subtle {
-  background: transparent !important;
-  border: none !important;
-  color: var(--g-subtext) !important;
-  font-size: 0.85rem !important;
-  cursor: pointer !important;
-  padding: 0.5rem 0.85rem !important;
-  border-radius: 8px !important;
-  transition: color 0.18s ease, background 0.18s ease !important;
-}
-
-.g-btn-subtle:hover {
-  color: var(--g-text) !important;
-  background: var(--g-bg) !important;
 }
 
 @media (max-width: 600px) {
@@ -3032,18 +2999,10 @@ input:focus {
 /* Mobile Header & Bottom Navigation Bar Layout (<= 900px) */
 @media (max-width: 900px) {
   body {
-    padding: 0.65rem 0.5rem;
-    padding-bottom: calc(75px + env(safe-area-inset-bottom, 0px)) !important;
+    padding: 0.75rem;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
     width: 100%;
     box-sizing: border-box;
-  }
-
-  .main-content-wrapper {
-    padding-bottom: calc(75px + env(safe-area-inset-bottom, 0px)) !important;
-  }
-
-  #detailsPage {
-    padding-bottom: calc(85px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
   .app-header {
@@ -3109,8 +3068,8 @@ input:focus {
   }
 
   .header-icon-btn {
-    width: 32px !important;
-    height: 32px !important;
+    width: 40px !important;
+    height: 40px !important;
   }
 
   .header-icon-btn svg {
@@ -3338,8 +3297,8 @@ input:focus {
     border-bottom: none !important;
     margin: 0 !important;
     margin-bottom: 0 !important;
-    max-height: 90dvh !important;
     max-height: 90vh !important;
+    max-height: 90dvh !important;
     display: flex !important;
     flex-direction: column !important;
     overflow: hidden !important;
@@ -3398,7 +3357,7 @@ input:focus {
     justify-content: flex-end !important;
     gap: 0.75rem !important;
     margin-top: auto !important;
-    padding: 1rem 1.25rem calc(80px + env(safe-area-inset-bottom, 16px)) 1.25rem !important;
+    padding: 1rem 1.25rem calc(1rem + env(safe-area-inset-bottom, 0px)) 1.25rem !important;
     border-top: 1px solid var(--g-border) !important;
     background: var(--g-surface) !important;
     flex-shrink: 0 !important;
@@ -4073,6 +4032,10 @@ input:focus {
   white-space: nowrap;
 }
 
+.header-actions > * {
+  display: flex;
+}
+
 .star-rating-input button {
   background: none;
   border: 0;
@@ -4143,12 +4106,13 @@ input:focus {
     grid-auto-columns: 82%;
     overflow-x: auto;
     scroll-snap-type: x proximity;
-    margin: 0 -0.5rem;
-    padding: 0 0.5rem 0.25rem;
+    margin: 0 -0.75rem;
+    padding: 0 0.75rem;
+    scroll-padding: 0 0.75rem;
   }
 
   .upcoming li {
-    scroll-snap-align: center;
+    scroll-snap-align: start;
   }
 }
 
@@ -4158,5 +4122,326 @@ input:focus {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ==========================================================================
+   Title page heading
+   ========================================================================== */
+.title-heading {
+  font-size: 2.2rem;
+  font-weight: 700;
+  line-height: 1.15;
+  margin-bottom: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+.title-tagline {
+  font-style: italic;
+  color: var(--g-subtext);
+  margin-bottom: 0.75rem;
+}
+
+.review-header {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+/* ==========================================================================
+   Phones and small tablets: finger-sized controls
+   ========================================================================== */
+@media (max-width: 900px) {
+  .g-btn,
+  .modal-footer .g-btn,
+  .user-card-actions .g-btn,
+  .preset-time-btn,
+  .app-store-btn {
+    min-height: 44px !important;
+  }
+
+  .discover-pill,
+  .activity-pill-btn,
+  .btn-sm-action,
+  .item-delete-btn,
+  .comment-reply-btn {
+    min-height: 40px;
+  }
+
+  .activity-icon-btn,
+  .modal-close-btn {
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+  }
+
+  .star-rating-input button {
+    padding: 0.4rem;
+  }
+
+  /* Safari on iPhone zooms the page when a field's text is under 16px */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .upcoming ul {
+    scrollbar-width: none;
+  }
+
+  .upcoming ul::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   Phones
+   ========================================================================== */
+@media (max-width: 680px) {
+  /* The avatar alone opens the account sheet */
+  .user-display-name,
+  .pill-chevron {
+    display: none !important;
+  }
+
+  .user-profile-pill {
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0 !important;
+  }
+
+  .user-avatar-img {
+    width: 32px !important;
+    height: 32px !important;
+  }
+
+  .upcoming {
+    margin-bottom: 1.75rem;
+  }
+
+  .upcoming h2 {
+    margin-bottom: 0.75rem;
+  }
+
+  .upcoming-when {
+    font-size: 1.35rem;
+  }
+
+  /* Search stays on one line */
+  .search-box {
+    padding: 0.25rem 0.25rem 0.25rem 1rem;
+  }
+
+  .search-box input {
+    flex: 1;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+
+  .search-box .g-btn {
+    flex-shrink: 0;
+  }
+
+  /* Lists of ratings, comments and reminders */
+  .activity-feed-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .activity-search-box {
+    width: 100%;
+    max-width: none;
+  }
+
+  /* Friends: one level of boxes, not three */
+  .social-sidebar {
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  .accordion-content .user-card {
+    padding: 0.75rem 0 !important;
+    border: 0;
+    border-top: 1px solid var(--g-border);
+    border-radius: 0;
+  }
+
+  /* Title page: runs edge to edge with the title beside the poster */
+  .details-nav-bar {
+    margin-bottom: 0.75rem;
+  }
+
+  .details-main-card {
+    margin: 0 -0.75rem;
+    background: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+
+  .details-page-card {
+    overflow: visible;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .details-card-header {
+    background: none;
+  }
+
+  .cast-avatar-row {
+    scrollbar-width: none;
+  }
+
+  .watch-credit a {
+    padding: 0.6rem 0;
+  }
+
+  .details-card-backdrop {
+    height: 200px;
+  }
+
+  .details-card-backdrop::after {
+    background: linear-gradient(to bottom, transparent 0%, var(--g-bg) 100%);
+  }
+
+  .details-card-hero-info {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 1rem;
+    margin-top: -80px;
+    padding: 0 0.75rem;
+    text-align: left;
+  }
+
+  .details-card-poster {
+    width: 104px;
+    height: 156px;
+    border: 0;
+    border-radius: 10px;
+  }
+
+  .details-card-meta {
+    min-width: 0;
+    padding: 0;
+  }
+
+  .title-heading {
+    font-size: 1.5rem;
+  }
+
+  .title-tagline {
+    font-size: 0.875rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .details-card-body {
+    padding: 1.25rem 0.75rem 0;
+  }
+
+  .details-action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem;
+  }
+
+  .details-action-row .g-btn {
+    padding-inline: 0.5rem !important;
+  }
+
+  .watch-head select {
+    max-width: 200px;
+  }
+
+  .watch-group ul {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem 0.75rem;
+  }
+
+  .watch-group li {
+    min-width: 0;
+    font-size: 0.9375rem;
+    line-height: 1.25;
+  }
+
+  .schedule-list {
+    gap: 0;
+  }
+
+  .schedule-row-item {
+    gap: 0.75rem;
+    padding: 0.75rem 0;
+    background: none;
+    border: 0;
+    border-bottom: 1px solid var(--g-border);
+    border-radius: 0;
+  }
+
+  .schedule-date-pill {
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  .overview-details-box {
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  .comments-section {
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  .cast-avatar-role,
+  .overview-cell label,
+  .activity-row-badge {
+    font-size: 0.75rem;
+  }
+
+  /* Sheets */
+  .modal-body .form-group {
+    margin-top: 0.75rem !important;
+    margin-bottom: 0.75rem;
+  }
+
+  .modal-footer > .g-btn {
+    flex: 1;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-points {
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+  }
+}
+
+/* Native pickers, menus and scrollbars follow the theme */
+:root {
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* A phone held sideways: keep the title in view */
+@media (max-height: 500px) {
+  .details-card-backdrop {
+    height: 160px;
+  }
+
+  .details-card-hero-info {
+    margin-top: -90px;
   }
 }

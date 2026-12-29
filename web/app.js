@@ -1568,8 +1568,8 @@ async function renderDetailsPage(details, id, mediaType) {
         <div class="details-card-hero-info">
           ${posterUrl ? `<img src="${posterUrl}" alt="${escapeHtml(title)}" class="details-card-poster">` : ''}
           <div class="details-card-meta">
-            <h2 style="font-size:2.2rem; font-weight:700; color:var(--g-text); margin-bottom:0.2rem;">${escapeHtml(title)}</h2>
-            ${tagline ? `<p style="font-style:italic; color:var(--g-subtext); margin-bottom:0.75rem;">"${escapeHtml(tagline)}"</p>` : ''}
+            <h2 class="title-heading">${escapeHtml(title)}</h2>
+            ${tagline ? `<p class="title-tagline">"${escapeHtml(tagline)}"</p>` : ''}
             <div style="display:flex; align-items:center; gap:0.6rem; flex-wrap:wrap;">
               <span class="media-badge ${mediaType === 'tv' ? 'badge-tv' : 'badge-movie'}" style="position:static;">${mediaType === 'tv' ? 'TV SHOW' : 'MOVIE'}</span>
               ${rating ? `<span style="background:#fbbc04; color:#000; font-weight:700; padding:0.2rem 0.55rem; border-radius:12px; font-size:0.85rem; display:inline-flex; align-items:center; gap:3px;"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>${rating}</span> ${voteCount ? `<span style="color:var(--g-subtext); font-size:0.8rem;">(${voteCount} votes)</span>` : ''}` : ''}
@@ -1723,7 +1723,7 @@ const SCORE_LABELS = {
 };
 
 function previewRatingScore(score) {
-  const stars = document.querySelectorAll('#modalStarInput span');
+  const stars = document.querySelectorAll('#modalStarInput button');
   stars.forEach((star, index) => {
     if (index < score) star.classList.add('active');
     else star.classList.remove('active');
@@ -1738,7 +1738,7 @@ function resetRatingPreview() {
 
 function setRatingScore(score) {
   selectedScore = score;
-  const stars = document.querySelectorAll('#modalStarInput span');
+  const stars = document.querySelectorAll('#modalStarInput button');
   stars.forEach((star, index) => {
     if (index < score) star.classList.add('active');
     else star.classList.remove('active');
@@ -2461,6 +2461,8 @@ async function viewFriendWishlist(uid, name) {
       const card = createMediaCard(item, { friendUid: uid });
       gridEl.appendChild(card);
     });
+    // On phones the list sits below the friends panel, out of sight
+    if (matchMedia('(max-width: 900px)').matches) titleEl.scrollIntoView();
   } catch (e) {
     gridEl.innerHTML = `<div class="empty-state"><p style="color:var(--g-red);">Could not fetch user's watchlist.</p></div>`;
   }
