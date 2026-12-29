@@ -81,6 +81,12 @@ function nextRelease(details, country, today) {
   return releaseDates(details, country).dates.filter(d => d.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
 }
 
+/* The first few films (most popular first) that aren't out yet, put in date order. */
+function openingSoon(results, today, limit = 8) {
+  return (results || []).filter(film => film.poster_path && film.release_date >= today)
+    .slice(0, limit).sort((a, b) => a.release_date.localeCompare(b.release_date));
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFacts, releaseDates, nextRelease };
+  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFacts, releaseDates, nextRelease, openingSoon };
 }

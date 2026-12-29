@@ -74,3 +74,11 @@ test('nextRelease is the next episode or the next date still ahead', () => {
   assert.deepEqual(t.nextRelease({ next_episode_to_air: { season_number: 2, episode_number: 3, air_date: '2027-01-01' } }, 'US', '2026-12-29'), { label: 'Season 2, episode 3', date: '2027-01-01' });
   assert.equal(t.nextRelease({ next_episode_to_air: { season_number: 2, episode_number: 3, air_date: null } }, 'US', '2026-12-29'), null);
 });
+
+test('openingSoon takes the most popular films still to come, soonest first', () => {
+  const film = (id, release_date, poster_path = '/p.jpg') => ({ id, title: `F${id}`, release_date, poster_path });
+  const list = [film(1, '2027-02-01'), film(2, '2026-12-28'), film(3, '2026-12-29'), film(4, '2027-01-01', null), film(5, ''), film(6, '2027-01-10')];
+  assert.deepEqual(t.openingSoon(list, '2026-12-29').map(f => f.id), [3, 6, 1]);
+  assert.deepEqual(t.openingSoon(list, '2026-12-29', 2).map(f => f.id), [3, 1]);
+  assert.deepEqual(t.openingSoon(undefined, '2026-12-29'), []);
+});

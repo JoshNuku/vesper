@@ -27,47 +27,53 @@
 
 <body>
 
-  <!-- Minimalist Landing Page (MoundIQ Style) -->
-  <div id="landingPage" class="landing-hero-view">
-
+  <!-- Landing page -->
+  <div id="landingPage" class="landing">
     <header class="landing-header">
-      <div class="landing-logo">VESPER</div>
-      <button type="button" class="g-btn g-btn-secondary" onclick="openAboutModal()">About</button>
+      <span class="landing-logo"><img src="images/icon-192.png" alt="" width="36" height="36">Vesper</span>
+      <button type="button" class="link-btn" onclick="openAboutModal()">About</button>
     </header>
 
-    <main class="hero-content">
-      <h1 class="hero-title">Track Smarter.<br>Watch Together.</h1>
-      <p class="hero-subtitle">
-        Save the films and shows you're waiting for. Vesper counts down to each release, tells you where to
-        watch it, and lets your friends see what's next on your list.
-      </p>
-      <button class="landing-btn-dark" id="heroCtaBtn" onclick="enterAppDirectly()">Sign in with Google</button>
+    <main>
+      <div class="landing-intro">
+        <h1>Save it now.<br>Hear when it's out.</h1>
+        <p>Vesper remembers the films and shows you're waiting for, tells you the day they arrive, and shows you where to watch them.</p>
+        <button type="button" class="g-btn landing-cta" id="heroCtaBtn" onclick="enterAppDirectly()">Sign in with Google</button>
+      </div>
 
-      <picture class="hero-shot">
-        <source media="(max-width: 600px)" srcset="images/app-phone.jpg">
-        <img src="images/app-desktop.jpg" width="1280" height="800"
-          alt="Vesper's home page, with upcoming releases counted down above posts from friends">
-      </picture>
+      <section id="openingSection" class="opening" aria-labelledby="openingHeading">
+        <h2 id="openingHeading">Films on their way</h2>
+        <ul id="openingList"></ul>
+      </section>
 
-      <dl class="hero-points">
+      <section class="landing-points" aria-label="What Vesper does">
         <div>
-          <dt>Release alerts</dt>
-          <dd>A push notification 7, 3 and 1 day before a release, and on the day.</dd>
+          <div class="landing-sample" aria-hidden="true">
+            <img src="images/icon-192.png" alt="" width="40" height="40">
+            <p><strong>A film you saved</strong><span>Out tomorrow: Cinema Release</span></p>
+          </div>
+          <h3>An alert on your phone</h3>
+          <p>7, 3 and 1 day before a release, and on the day itself.</p>
         </div>
         <div>
-          <dt>Where to watch</dt>
-          <dd>Streaming, rental and purchase options for your country on every title.</dd>
+          <div class="landing-sample landing-places" aria-hidden="true">
+            <span>Subscription</span><span>Rent</span><span>Buy</span>
+          </div>
+          <h3>Where to watch it</h3>
+          <p>The services that have each title in your country.</p>
         </div>
         <div>
-          <dt>Watch reminders</dt>
-          <dd>Pick a night, get a nudge, and add it to Google Calendar.</dd>
+          <div class="landing-sample" aria-hidden="true">
+            <img src="https://api.dicebear.com/7.x/avataaars/svg?seed=ama" alt="" width="40" height="40">
+            <p><strong>Ama</strong><span>Rewatching this weekend, who's in?</span></p>
+          </div>
+          <h3>Your friends' picks</h3>
+          <p>See what they save, rate and say, and reply.</p>
         </div>
-        <div>
-          <dt>Friends</dt>
-          <dd>Share watchlists, rate what you've seen and talk it over.</dd>
-        </div>
-      </dl>
+      </section>
     </main>
+
+    <footer class="landing-footer">Film and show data from TMDB. Watch availability from JustWatch.</footer>
   </div>
 
   <!-- Main App View (Header + Content Wrapper) -->

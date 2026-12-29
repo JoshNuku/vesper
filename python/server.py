@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -45,7 +45,7 @@ MAX_BODY_BYTES = 1_000_000
 DISCOVER_PATHS = {
     'popular_movies': ('movie/popular', 'movie'),
     'popular_tv': ('tv/popular', 'tv'),
-    'upcoming': ('movie/upcoming', 'movie'),
+    'upcoming': ('discover/movie', 'movie'),
     'now_playing': ('movie/now_playing', 'movie'),
 }
 
@@ -195,7 +195,13 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
 
     def discover(self, me, q):
         path, media_type = DISCOVER_PATHS.get(q.get('category'), ('trending/all/week', None))
-        data = self._tmdb(path)
+        params = {}
+        if q.get('category') == 'upcoming':
+            # TMDB's own "upcoming" list is mostly films that are already out
+            today = datetime.now(timezone.utc).date()
+            params = {'primary_release_date.gte': str(today), 'primary_release_date.lte': str(today + timedelta(days=120)),
+                      'sort_by': 'popularity.desc'}
+        data = self._tmdb(path, **params)
         if media_type:
             for item in data.get('results', []):
                 item.setdefault('media_type', media_type)

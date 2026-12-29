@@ -287,11 +287,33 @@ function requireAuth(customMessage = "Please sign in with Google to access the d
   return true;
 }
 
+let openingLoaded = false;
+
+/* Real releases on the landing page. Without them the page still works. */
+async function loadOpening() {
+  if (openingLoaded) return;
+  openingLoaded = true;
+  const section = document.getElementById('openingSection');
+  try {
+    const res = await fetch('/api/discover?category=upcoming');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const films = openingSoon((await res.json()).results, new Date().toLocaleDateString('en-CA'));
+    section.hidden = !films.length;
+    document.getElementById('openingList').innerHTML = films.map(film => `
+      <li><img src="${tmdbImage(film.poster_path, 'w500')}" alt="">
+        <strong>${countdown(film.release_date)}</strong><span>${escapeHtml(film.title)}</span></li>`).join('');
+  } catch (e) {
+    console.warn('Could not load upcoming films:', e);
+    section.hidden = true;
+  }
+}
+
 function showLandingPage() {
   const landing = document.getElementById('landingPage');
   const mainApp = document.getElementById('mainAppView');
-  if (landing) landing.style.display = 'flex';
+  if (landing) landing.style.display = 'block';
   if (mainApp) mainApp.style.display = 'none';
+  loadOpening();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 

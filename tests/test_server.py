@@ -222,6 +222,10 @@ class ListsTest(ServerTestCase):
         status, for_you = self.call("GET", "/api/for-you", user="ann")
         self.assertEqual((status, for_you[0]["id"], for_you[0]["because"]), (200, 9, ["Mine"]))
 
+    def test_upcoming_asks_only_for_films_not_out_yet(self):
+        self.call("GET", "/api/discover?category=upcoming")
+        self.assertEqual(self.tmdb.call_args.kwargs["primary_release_date.gte"], str(datetime.now(timezone.utc).date()))
+
     def test_details_ask_for_watch_providers(self):
         self.call("GET", "/api/details?type=tv&id=1")
         self.assertIn("watch/providers", self.tmdb.call_args.kwargs["append_to_response"])
