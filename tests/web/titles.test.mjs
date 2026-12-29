@@ -48,8 +48,3 @@ test('watchCountries always includes the chosen and home countries, sorted by na
   assert.deepEqual(t.watchCountries(details, ['US', 'GH']).map(c => c.code), ['GH', 'GB', 'US']);
   assert.equal(t.watchCountries(details, ['US', 'GH'])[0].name, 'Ghana');
 });
-
-test('titleFromUrl accepts only movie or tv with a number', () => {
-  assert.deepEqual(t.titleFromUrl('?title=tv-5'), { type: 'tv', id: 5 });
-  for (const bad of ['', '?title=x-5', '?title=tv-5x', '?title=tv-']) assert.equal(t.titleFromUrl(bad), null);
-});

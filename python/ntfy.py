@@ -1,6 +1,5 @@
-"""The only place Vesper sends push notifications from."""
+"""Alerts for people who still use the ntfy app. New accounts use push.py."""
 import base64
-import os
 import re
 
 import requests
@@ -19,12 +18,6 @@ def _header(text):
     if text.isascii():
         return text
     return f"=?UTF-8?B?{base64.b64encode(text.encode('utf-8')).decode('ascii')}?="
-
-
-def title_url(media_type, tmdb_id):
-    """Link that opens a title in Vesper. Render sets RENDER_EXTERNAL_URL itself."""
-    base = os.getenv("RENDER_EXTERNAL_URL")
-    return f"{base.rstrip('/')}/?title={media_type}-{tmdb_id}" if base else None
 
 
 def send(topic, title, message, tags="clapper,popcorn", priority="urgent", click=None):

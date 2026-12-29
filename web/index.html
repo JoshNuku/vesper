@@ -4,7 +4,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>VESPER — Cinema Intelligence</title>
+  <title>Vesper</title>
+  <meta name="description" content="Track films and shows, see where to watch them, and get told when they're out.">
+  <meta name="theme-color" content="#09090b">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/images/icon-192.png">
+  <link rel="apple-touch-icon" href="/images/icon-180.png">
+  <meta name="apple-mobile-web-app-title" content="Vesper">
   <!-- Google Sans Fonts Preconnect & Stylesheet -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,7 +18,7 @@
     href="https://fonts.googleapis.com/css2?family=Google+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,700&family=Google+Sans+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap"
     rel="stylesheet">
 
-  <link rel="stylesheet" href="style.css?v=3.1">
+  <link rel="stylesheet" href="style.css">
 
   <!-- Firebase JS SDK -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
@@ -69,13 +75,20 @@
 
     <!-- Shared Application Header -->
     <header class="app-header">
-      <div class="header-brand" onclick="showLandingPage()" role="button" tabindex="0" style="cursor: pointer;">
-        <h1 class="app-title">VESPER <span>Cinema</span></h1>
+      <div class="header-brand" onclick="switchTab('home')" role="button" tabindex="0" style="cursor: pointer;">
+        <h1 class="app-title">Vesper</h1>
       </div>
 
       <!-- Navigation Tabs -->
       <nav class="app-nav">
-        <button class="nav-tab active" id="tabWatchlist" onclick="switchTab('watchlist')">
+        <button class="nav-tab active" id="tabHome" onclick="switchTab('home')">
+          <svg class="tab-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+          </svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-tab" id="tabWatchlist" onclick="switchTab('watchlist')">
           <svg class="tab-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
@@ -100,17 +113,17 @@
           </svg>
           <span>Friends</span>
         </button>
-        <button class="nav-tab" id="tabRecs" onclick="switchTab('recs')">
-          <svg class="tab-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon
-              points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-          </svg>
-          <span>For You</span>
-        </button>
       </nav>
 
       <div class="header-actions">
+        <button type="button" id="bellBtn" class="header-icon-btn bell-btn" onclick="switchTab('inbox')" aria-label="Notifications" title="Notifications">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <span id="unreadCount" class="unread-count" aria-hidden="true" hidden></span>
+        </button>
         <!-- Auth Status / Google Login -->
         <div id="authContainer">
           <button id="googleLoginBtn" class="g-btn g-btn-google" onclick="loginWithGoogle()">
@@ -128,7 +141,7 @@
           </button>
 
           <!-- Clean Profile Pill (Avatar + User Name) -->
-          <div id="userProfileBadge" class="user-profile-pill" role="button" aria-label="Account and settings" tabindex="0" style="display:none;" onclick="openNtfyModal(true)"
+          <div id="userProfileBadge" class="user-profile-pill" role="button" aria-label="Account and settings" tabindex="0" style="display:none;" onclick="openSettings()"
             title="Account & Settings">
             <img id="userAvatar" class="user-avatar-img" src="https://api.dicebear.com/7.x/avataaars/svg?seed=user"
               alt="Avatar" referrerpolicy="no-referrer"
@@ -141,77 +154,58 @@
           </div>
         </div>
 
-        <!-- About / Info Icon Button -->
-        <button class="header-icon-btn" onclick="openAboutModal()" title="About VESPER & How It Works"
-          aria-label="About">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="16" x2="12" y2="12" />
-            <line x1="12" y1="8" x2="12.01" y2="8" />
-          </svg>
-        </button>
-
-        <!-- Theme Toggle Icon Button -->
-        <button id="themeToggleBtn" class="header-icon-btn theme-toggle-btn" onclick="toggleTheme()"
-          aria-label="Toggle Theme" title="Toggle Theme">
-          <svg id="themeIconSun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
-            <circle cx="12" cy="12" r="5" />
-            <line x1="12" y1="1" x2="12" y2="3" />
-            <line x1="12" y1="21" x2="12" y2="23" />
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-            <line x1="1" y1="12" x2="3" y2="12" />
-            <line x1="21" y1="12" x2="23" y2="12" />
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-          </svg>
-          <svg id="themeIconMoon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-          </svg>
-        </button>
       </div>
     </header>
 
     <!-- Main Container -->
     <div class="main-content-wrapper">
 
-      <!-- 1. My Watchlist Tab -->
-      <div id="watchlistTab" class="tab-page active">
+      <!-- Home -->
+      <div id="homeTab" class="tab-page active">
+        <div id="homeStart" class="home-start" hidden>
+          <h2>What are you waiting for?</h2>
+          <p>Save a film or show and Vesper will tell you when it's out and where to watch it.</p>
+          <button type="button" class="g-btn" onclick="switchTab('search')">Find titles</button>
+        </div>
+
         <section id="upcomingSection" class="upcoming" aria-labelledby="upcomingHeading" hidden>
           <h2 id="upcomingHeading">Coming up</h2>
           <ul id="upcomingList"></ul>
         </section>
 
+        <section class="home-section" aria-labelledby="feedHeading">
+          <h2 id="feedHeading">From friends</h2>
+          <div id="feedList" class="feed-list"></div>
+        </section>
+
+        <section id="suggestionsSection" class="home-section" aria-labelledby="suggestionsHeading" hidden>
+          <h2 id="suggestionsHeading">You might like</h2>
+          <div id="suggestionsRow" class="poster-row"></div>
+        </section>
+      </div>
+
+      <!-- Notifications -->
+      <div id="inboxTab" class="tab-page">
+        <div class="section-header"><h2 class="section-title">Notifications</h2></div>
+        <div class="push-box" data-push="unless-on"></div>
+        <div id="inboxList" class="inbox-list"></div>
+      </div>
+
+      <!-- Watchlist -->
+      <div id="watchlistTab" class="tab-page">
         <div class="section-header" style="flex-wrap:wrap; gap:0.75rem;">
           <h2 class="section-title">
-            <span id="watchlistSectionTitle">My Watchlist</span>
+            <span id="watchlistSectionTitle">My watchlist</span>
             <span id="count" class="count-badge">0</span>
           </h2>
         </div>
 
         <!-- Watchlist & Activity Filter Pills -->
         <div class="discover-pills-row" style="margin-bottom: 1.5rem;">
-          <button class="discover-pill active" id="pill-watch-all" onclick="filterWatchlistView('all')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>All Titles
-          </button>
-          <button class="discover-pill" id="pill-watch-movie" onclick="filterWatchlistView('movie')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>Movies
-          </button>
-          <button class="discover-pill" id="pill-watch-tv" onclick="filterWatchlistView('tv')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>TV Shows
-          </button>
-          <button class="discover-pill" id="pill-watch-reminders" onclick="filterWatchlistView('reminders')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Reminders (<span id="userRemindersCount">0</span>)
-          </button>
-          <button class="discover-pill" id="pill-watch-rated" onclick="filterWatchlistView('rated')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>My Ratings (<span id="userRatingsCount">0</span>)
-          </button>
-          <button class="discover-pill" id="pill-watch-commented" onclick="filterWatchlistView('commented')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>My Comments (<span id="userCommentsCount">0</span>)
-          </button>
+          <button class="discover-pill active" id="pill-watch-all" onclick="filterWatchlistView('all')">All</button>
+          <button class="discover-pill" id="pill-watch-movie" onclick="filterWatchlistView('movie')">Movies</button>
+          <button class="discover-pill" id="pill-watch-tv" onclick="filterWatchlistView('tv')">TV</button>
+          <button class="discover-pill" id="pill-watch-activity" onclick="filterWatchlistView('activity')">Activity</button>
         </div>
 
         <div id="watchlist" class="media-grid"></div>
@@ -280,7 +274,7 @@
                     <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
                     <path d="M16 3.13a4 4 0 0 1 0 7.75" />
                   </svg>
-                  <span>Connected Friends</span>
+                  <span>Friends</span>
                   <span id="friendsCountBadge" class="count-badge"
                     style="margin-left:0.35rem; font-size:0.75rem;">0</span>
                 </div>
@@ -303,7 +297,7 @@
                     <circle cx="11" cy="11" r="8" />
                     <line x1="21" y1="21" x2="16.65" y2="16.65" />
                   </svg>
-                  <span>Find Users</span>
+                  <span>Find people</span>
                 </div>
                 <svg class="accordion-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none"
                   stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -312,7 +306,7 @@
               </button>
               <div class="accordion-content">
                 <div class="search-box" style="margin-bottom:0.85rem;">
-                  <input type="text" id="userSearchInput" aria-label="Search people by name" placeholder="Search display name..."
+                  <input type="text" id="userSearchInput" aria-label="Search people by name" placeholder="Search by name"
                     onkeypress="if(event.key==='Enter') searchPublicUsers()">
                   <button class="g-btn" onclick="searchPublicUsers()">Search</button>
                 </div>
@@ -327,31 +321,20 @@
             </div>
             <div id="friendWatchlistGrid" class="media-grid">
               <div class="empty-state">
-                <p>Choose View Watchlist next to a name to see what they've saved, and bookmark anything you like.</p>
+                <p>Choose See list next to a name to see what they've saved, and bookmark anything you like.</p>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 4. Recommendations Tab -->
-      <div id="recsTab" class="tab-page">
-        <div class="section-header">
-          <h2 class="section-title">Recommended for You</h2>
-        </div>
-        <div id="recsResults" class="media-grid">
-          <div class="empty-state">
-            <p>Add titles to your watchlist to unlock tailored movie recommendations.</p>
-          </div>
-        </div>
-      </div>
 
     </div>
 
     <!-- Dedicated Media Details Full Page View -->
     <div id="detailsPage" class="page-view" style="display: none;">
       <div class="details-nav-bar">
-        <button class="g-btn g-btn-secondary" onclick="closeDetailsPage()"
+        <button class="g-btn g-btn-secondary" onclick="leaveDetails()"
           style="display:inline-flex; align-items:center; gap:6px;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
@@ -371,500 +354,87 @@
 
   <!-- About VESPER Modal -->
   <div id="aboutModal" class="modal-overlay" style="display: none;">
-    <div class="modal-card about-modal-card">
+    <div class="modal-card">
       <div class="modal-sheet-handle"></div>
       <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 0.65rem;">
-          <div class="about-logo-badge">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-              stroke-linecap="round" stroke-linejoin="round">
-              <path
-                d="M19.82 2H4.18C2.97 2 2 2.97 2 4.18v15.64C2 21.03 2.97 22 4.18 22h15.64c1.21 0 2.18-.97 2.18-2.18V4.18C22 2.97 21.03 2 19.82 2z" />
-              <path d="M7 2v20" />
-              <path d="M17 2v20" />
-              <path d="M2 12h20" />
-              <path d="M2 7h5" />
-              <path d="M2 17h5" />
-              <path d="M17 17h5" />
-              <path d="M17 7h5" />
-            </svg>
-          </div>
-          <div>
-            <h2 id="aboutModalTitle" style="margin: 0; font-size: 1.25rem;">About VESPER</h2>
-            <p style="margin: 0; font-size: 0.8rem; color: var(--g-subtext);">Cinematic Companion & Release
-              Intelligence</p>
-          </div>
-        </div>
-        <button class="modal-close-btn" aria-label="Close" onclick="closeAboutModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <h2 id="aboutModalTitle">About Vesper</h2>
+        <button type="button" class="modal-close-btn" aria-label="Close" onclick="closeAboutModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg></button>
       </div>
-      <div class="modal-body about-modal-body">
-        <div class="about-intro-text">
-          <strong>VESPER</strong> tracks theatrical, digital, VOD, and physical media releases — delivering automated
-          countdown alerts straight to your devices so you never miss a premiere.
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-              </svg>
-            </span>
-            <h4>Smart Release Alert Cadence (7, 3, & 1 Day)</h4>
-          </div>
-          <p>Our automated background engine monitors global digital and premiere calendars for titles in your
-            watchlist, sending countdown reminders:</p>
-          <div class="about-cadence-grid">
-            <div class="cadence-step">
-              <div class="cadence-pill">7 Days Out</div>
-              <div class="cadence-desc">Early warning to get ready for next week’s drop.</div>
-            </div>
-            <div class="cadence-step">
-              <div class="cadence-pill">3 Days Out</div>
-              <div class="cadence-desc">Mid-week reminder as release day approaches.</div>
-            </div>
-            <div class="cadence-step">
-              <div class="cadence-pill">1 Day & Drop</div>
-              <div class="cadence-desc">A last reminder, then one on the day itself.</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <polyline points="12 6 12 12 16 14" />
-              </svg>
-            </span>
-            <h4>Custom Watch Reminders & Calendar Sync</h4>
-          </div>
-          <p>Schedule exact watch dates and times for any movie or TV series. Use 1-tap presets (Tonight, Tomorrow,
-            Weekend Movie Night), sync with Google Calendar, and receive high-priority push notifications when it's
-            time to stream.</p>
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="7" width="20" height="15" rx="2" ry="2" />
-                <polyline points="17 2 12 7 7 2" />
-              </svg>
-            </span>
-            <h4>Next Episode & Season Air Date Tracking</h4>
-          </div>
-          <p>For ongoing TV series in your watchlist, VESPER automatically tracks the exact air dates, episode titles,
-            and season premiere drops so you never miss what’s next.</p>
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
-                <line x1="12" y1="18" x2="12.01" y2="18" />
-              </svg>
-            </span>
-            <h4>Push Notifications via ntfy.sh</h4>
-          </div>
-          <p>Subscribe to your private topic in the free <strong>ntfy</strong> app (iOS / Android / Desktop) for
-            instant push notifications with rich tags, alert sounds, and direct action links.</p>
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="5 3 19 12 5 21 5 3" />
-              </svg>
-            </span>
-            <h4>Where to Watch</h4>
-          </div>
-          <p>Every title lists the services that stream, rent or sell it in your country.</p>
-        </div>
-
-        <div class="about-feature-block">
-          <div class="about-block-title">
-            <span class="about-block-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </span>
-            <h4>Friends, Ratings & Threaded Discussions</h4>
-          </div>
-          <p>Share watchlists, follow friends, leave 1-to-5 star ratings with written reviews, and reply to comments
-            with nested threaded discussions.</p>
-        </div>
-
-        <div class="about-credits-box">
-          <div class="built-by-badge">
-            <span>from <strong>Swivel</strong></span>
-          </div>
-          <p style="margin:0.4rem 0 0 0; font-size:0.75rem; color:var(--g-subtext);">Uses the TMDB API but is not endorsed or certified by TMDB. Watch availability from JustWatch. Notifications by ntfy.</p>
-        </div>
-      </div>
-      <div class="modal-footer" style="display:flex; justify-content:flex-end;">
-        <button class="g-btn" onclick="closeAboutModal()">Got it</button>
+      <div class="modal-body about-text">
+        <p>Vesper keeps track of films and shows you want to watch, tells you when they're out and where to watch them, and shows you what your friends are saving.</p>
+        <p>Release alerts arrive 7, 3 and 1 day before, and on the day.</p>
+        <p class="about-credits">Made by Swivel. Uses the TMDB API but is not endorsed or certified by TMDB. Watch availability from JustWatch.</p>
       </div>
     </div>
   </div>
 
-  <!-- ntfy Push Notification & Profile Settings Modal -->
-  <div id="ntfyModal" class="modal-overlay" style="display: none;">
-    <div class="modal-card onboarding-modal-card">
+  <!-- First sign-in -->
+  <div id="welcomeModal" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
       <div class="modal-sheet-handle"></div>
-
-      <!-- Wizard Step Indicator (Only during Onboarding) -->
-      <div id="onboardingStepIndicator" class="onboarding-steps-header" style="display:none;">
-        <div class="onboarding-step-pill active" id="stepPill1">
-          <span class="step-num">1</span>
-          <span class="step-label">Welcome</span>
-        </div>
-        <div class="step-connector"></div>
-        <div class="onboarding-step-pill" id="stepPill2">
-          <span class="step-num">2</span>
-          <span class="step-label">Alerts</span>
-        </div>
-        <div class="step-connector"></div>
-        <div class="onboarding-step-pill" id="stepPill3">
-          <span class="step-num">3</span>
-          <span class="step-label">Explore</span>
-        </div>
-      </div>
-
-      <div class="modal-header" id="modalHeaderStandard">
-        <h2 id="ntfyModalTitle">Account & Settings</h2>
-        <button class="modal-close-btn" aria-label="Close" onclick="closeNtfyModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+      <div class="modal-header">
+        <h2 id="welcomeTitle">Welcome to Vesper</h2>
+        <button type="button" class="modal-close-btn" aria-label="Close" onclick="closeWelcome()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
           </svg></button>
       </div>
-
       <div class="modal-body">
-
-        <!-- ================= ONBOARDING WIZARD VIEW ================= -->
-        <div id="onboardingWizardView" style="display: none;">
-
-          <!-- STEP 1: Welcome & Value -->
-          <div id="onboardStep1" class="onboarding-step-content active">
-            <div class="onboarding-hero-card">
-              <div class="onboarding-avatar-wrap">
-                <img id="onboardUserAvatar" class="onboarding-user-avatar" src="https://api.dicebear.com/7.x/avataaars/svg?seed=user" alt="Avatar">
-                <span class="onboarding-avatar-badge">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                </span>
-              </div>
-              <div class="onboarding-hero-text">
-                <h3 id="onboardGreeting">Welcome to VESPER!</h3>
-                <p>Your sleek, personalized movie and series countdown companion.</p>
-              </div>
-            </div>
-
-            <div class="onboarding-features-list">
-              <div class="onboarding-feature-item">
-                <div class="onboard-feat-icon">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                </div>
-                <div>
-                  <strong>Track Your Watchlist</strong>
-                  <p>Save movies & TV shows across all streaming platforms and theaters in one click.</p>
-                </div>
-              </div>
-              <div class="onboarding-feature-item">
-                <div class="onboard-feat-icon">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                </div>
-                <div>
-                  <strong>Release Countdown Alerts</strong>
-                  <p>Get notified 7 days, 3 days, 1 day, and on premiere day when titles drop.</p>
-                </div>
-              </div>
-              <div class="onboarding-feature-item">
-                <div class="onboard-feat-icon">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                </div>
-                <div>
-                  <strong>Social & Friends</strong>
-                  <p>Follow friends, share watchlists, write star reviews, and join discussions.</p>
-                </div>
-              </div>
-            </div>
-
-            <div class="onboarding-privacy-box">
-              <label class="switch-control">
-                <input type="checkbox" id="onboardPublicToggle" checked>
-                <span class="switch-slider"></span>
-              </label>
-              <div class="switch-label-wrap">
-                <strong>Public Watchlist & Profile</strong>
-                <p>Allows friends to discover your reviews and view your watchlist (recommended).</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- STEP 2: Notifications Setup (Frictionless + QR Code + 1-Tap) -->
-          <div id="onboardStep2" class="onboarding-step-content" style="display: none;">
-            <div class="onboarding-step-head">
-              <h3 style="display:flex; align-items:center; gap:0.5rem;">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-                Stay Notified Before Releases
-              </h3>
-              <p>Optional & 100% free push alerts powered by <strong>ntfy.sh</strong>. No spam, no signup required.</p>
-            </div>
-
-            <div class="onboarding-qr-container">
-              <div class="onboarding-qr-box">
-                <div id="onboardQrImage" class="onboard-qr-img" role="img" aria-label="QR code for your notification topic"></div>
-                <div class="onboard-qr-caption">Scan with phone camera to subscribe</div>
-              </div>
-
-              <div class="onboarding-qr-actions">
-                <div class="onboard-action-row">
-                  <a id="onboardSubscribeBtn" href="https://ntfy.sh" target="_blank" rel="noopener" class="g-btn g-btn-primary g-btn-full" style="text-decoration:none;">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                    1-Tap Open on ntfy.sh
-                  </a>
-                  <button type="button" class="g-btn g-btn-secondary g-btn-full" onclick="copyNtfyLink()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    <span id="copyLinkBtnText">Copy Topic Link</span>
-                  </button>
-                </div>
-
-                <div class="onboard-app-links">
-                  <span class="app-links-label">Get the free app (optional):</span>
-                  <div class="app-links-row">
-                    <a href="https://apps.apple.com/us/app/ntfy/id1625396347" target="_blank" rel="noopener" class="app-mini-btn">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.36c.68-.83 1.15-1.99.99-3.16-1 .04-2.21.67-2.9 1.48-.62.72-1.16 1.89-.98 3.03 1.12.09 2.26-.57 2.89-1.35z"/></svg>
-                      iOS App
-                    </a>
-                    <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener" class="app-mini-btn">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3.6 2.25c-.23.25-.35.61-.35 1.07v17.36c0 .46.12.82.35 1.07l.06.05 9.72-9.72v-.22L3.66 2.2l-.06.05zm13.16 6.36l-3.21 3.21 3.21 3.21 3.65-2.07c1.04-.59 1.04-1.56 0-2.15l-3.65-2.2zm-3.21 3.21L3.83 2.09c.32-.14.71-.14 1.14.1l11.75 6.68-3.17 2.95zm0 0l3.17 2.95-11.75 6.68c-.43.24-.82.24-1.14.1l9.72-9.73z"/></svg>
-                      Android App
-                    </a>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Test Alert Row -->
-            <div class="onboarding-test-box">
-              <button type="button" class="g-btn g-btn-secondary" id="onboardTestBtn" onclick="sendTestPushAlert(true)">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-                Send Test Alert
-              </button>
-              <span id="onboardTestStatus" class="onboard-test-status"></span>
-            </div>
-
-            <!-- Optional topic customization drawer -->
-            <details class="onboarding-topic-details">
-              <summary>Customize Topic Name (Optional)</summary>
-              <div class="form-group" style="margin-top:0.6rem;">
-                <input type="text" id="ntfyTopicInput" aria-label="Notification topic" placeholder="e.g. vesper-user-1234">
-                <small>Auto-generated uniquely for your account.</small>
-              </div>
-            </details>
-          </div>
-
-          <!-- STEP 3: Quick Start / Explore -->
-          <div id="onboardStep3" class="onboarding-step-content" style="display: none;">
-            <div class="onboarding-step-head" style="text-align: center;">
-              <div style="margin-bottom: 0.65rem; display: flex; justify-content: center;">
-                <div style="width: 52px; height: 52px; border-radius: 50%; background: rgba(66, 133, 244, 0.12); border: 2px solid var(--g-blue); display: flex; align-items: center; justify-content: center; color: var(--g-blue);">
-                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                </div>
-              </div>
-              <h3>You're All Set!</h3>
-              <p>Your cinema dashboard is ready. Pick an action to get started:</p>
-            </div>
-
-            <div class="onboard-quick-cards">
-              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('search')">
-                <div class="quick-card-icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
-                </div>
-                <div class="quick-card-info">
-                  <strong>Browse Trending Titles</strong>
-                  <span>Discover box-office movies & streaming hits</span>
-                </div>
-                <span class="quick-card-arrow">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                </span>
-              </div>
-
-              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('watchlist')">
-                <div class="quick-card-icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>
-                </div>
-                <div class="quick-card-info">
-                  <strong>My Watchlist</strong>
-                  <span>See what you've saved and what's coming up</span>
-                </div>
-                <span class="quick-card-arrow">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                </span>
-              </div>
-
-              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('social')">
-                <div class="quick-card-icon">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                </div>
-                <div class="quick-card-info">
-                  <strong>Connect with Friends</strong>
-                  <span>Follow friends, view their lists & write reviews</span>
-                </div>
-                <span class="quick-card-arrow">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                </span>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-        <!-- ================= STANDARD ACCOUNT & SETTINGS VIEW (EDIT MODE) ================= -->
-        <div id="accountSettingsView">
-          <!-- User Profile Header Card in Modal Sheet -->
-          <div id="modalUserProfileCard" class="profile-sheet-card">
-            <img id="modalProfileAvatar" class="profile-sheet-avatar"
-              src="https://api.dicebear.com/7.x/avataaars/svg?seed=user" alt="Avatar" referrerpolicy="no-referrer">
-            <div class="profile-sheet-info">
-              <div id="modalProfileName" class="profile-sheet-name">User Name</div>
-              <div id="modalProfileEmail" class="profile-sheet-email">user@email.com</div>
-            </div>
-            <button class="btn-sm-action" onclick="logoutFirebase(); closeNtfyModal();"
-              style="margin-left:auto; color:var(--g-red); border-color:rgba(239, 68, 68, 0.3);">Sign Out</button>
-          </div>
-
-          <!-- Push Alerts Banner -->
-          <div class="ntfy-download-banner">
-            <div class="download-banner-title">Mobile Push Alerts (ntfy)</div>
-            <p class="download-banner-desc">Get instant push notifications on your phone when movies release or friends connect.</p>
-            <div class="app-download-buttons">
-              <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener"
-                class="app-store-btn">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                  <path
-                    d="M3.6 2.25c-.23.25-.35.61-.35 1.07v17.36c0 .46.12.82.35 1.07l.06.05 9.72-9.72v-.22L3.66 2.2l-.06.05zm13.16 6.36l-3.21 3.21 3.21 3.21 3.65-2.07c1.04-.59 1.04-1.56 0-2.15l-3.65-2.2zm-3.21 3.21L3.83 2.09c.32-.14.71-.14 1.14.1l11.75 6.68-3.17 2.95zm0 0l3.17 2.95-11.75 6.68c-.43.24-.82.24-1.14.1l9.72-9.73z" />
-                </svg>
-                Google Play
-              </a>
-              <a href="https://apps.apple.com/us/app/ntfy/id1625396347" target="_blank" rel="noopener"
-                class="app-store-btn">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                  <path
-                    d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.36c.68-.83 1.15-1.99.99-3.16-1 .04-2.21.67-2.9 1.48-.62.72-1.16 1.89-.98 3.03 1.12.09 2.26-.57 2.89-1.35z" />
-                </svg>
-                App Store
-              </a>
-            </div>
-          </div>
-
-          <!-- Topic Subscription -->
-          <div class="form-group" style="margin-top:0.4rem;">
-            <label for="settingsNtfyTopicInput">Your Unique ntfy Topic</label>
-            <input type="text" id="settingsNtfyTopicInput" autocomplete="off">
-            <p id="topicPrivacyNotice" style="display:none; font-size:0.825rem; color:var(--g-subtext); margin-top:0.5rem;">
-              Your current topic can be guessed by others. Generate a private one, subscribe to it in the ntfy app, then save.
-            </p>
-            <button type="button" class="g-btn g-btn-secondary" style="margin-top:0.6rem;" onclick="generatePrivateTopic()">
-              Generate private topic
-            </button>
-          </div>
-
-          <div class="ntfy-action-box">
-            <a id="ntfySubscribeLink" href="https://ntfy.sh" target="_blank" rel="noopener" class="g-btn g-btn-secondary"
-              style="text-decoration:none;">
-              Open 1-Tap Subscribe on ntfy.sh
-            </a>
-            <button class="g-btn g-btn-secondary" onclick="sendTestPushAlert(false)">
-              Send Test Push Notification
-            </button>
-          </div>
-
-          <div class="notification-schedule-info" style="margin-top: 1rem; background: var(--g-bg); border: 1px solid var(--g-border); border-radius: 12px; padding: 0.85rem 1rem; display: flex; align-items: flex-start; gap: 0.75rem;">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--g-text); flex-shrink: 0; margin-top: 2px;">
-              <circle cx="12" cy="12" r="10"/>
-              <polyline points="12 6 12 12 16 14"/>
-            </svg>
-            <div style="font-size: 0.825rem; color: var(--g-subtext); line-height: 1.45;">
-              <strong style="color: var(--g-text); display: block; margin-bottom: 2px;">When release alerts arrive</strong>
-              Once each: 7, 3 and 1 day before a release, and on the day.
-            </div>
-          </div>
-
-          <hr class="modal-divider">
-
-          <div class="form-group-checkbox">
-            <input type="checkbox" id="publicProfileToggle" checked>
-            <label for="publicProfileToggle">Make my profile & watchlist public to other users</label>
-          </div>
-        </div>
-
+        <p class="welcome-text">Save what you want to watch. Vesper tells you when it's out and where to find it.</p>
+        <div class="push-box" data-push="always"></div>
+        <label class="setting-row">
+          <span><strong>Let people find me</strong><small>Anyone on Vesper can see your list and add you. Turn it off to show only friends.</small></span>
+          <span class="switch-control"><input type="checkbox" id="welcomePublicToggle"><span class="switch-slider"></span></span>
+        </label>
       </div>
-
-      <!-- Unified Modal Footer -->
-      <div class="modal-footer" id="ntfyModalFooter">
-        <!-- Onboarding Wizard Navigation -->
-        <div id="onboardingFooterNav" style="display:none; width:100%;">
-          <!-- Step 1 Nav -->
-          <div id="onboardNavStep1" style="display:flex; width:100%; justify-content:space-between; align-items:center;">
-            <button type="button" class="g-btn g-btn-secondary" onclick="skipOnboarding()">Skip for Now</button>
-            <button type="button" class="g-btn" onclick="goToOnboardingStep(2)">
-              Next
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-left:4px;"><polyline points="9 18 15 12 9 6"/></svg>
-            </button>
-          </div>
-          <!-- Step 2 Nav -->
-          <div id="onboardNavStep2" style="display:none; width:100%; justify-content:space-between; align-items:center;">
-            <button type="button" class="g-btn g-btn-secondary" onclick="goToOnboardingStep(1)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><polyline points="15 18 9 12 15 6"/></svg>
-              Back
-            </button>
-            <div style="display:flex; gap:0.5rem;">
-              <button type="button" class="g-btn g-btn-secondary" onclick="goToOnboardingStep(3)">Skip</button>
-              <button type="button" class="g-btn" onclick="goToOnboardingStep(3)">
-                Next
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-left:4px;"><polyline points="9 18 15 12 9 6"/></svg>
-              </button>
-            </div>
-          </div>
-          <!-- Step 3 Nav -->
-          <div id="onboardNavStep3" style="display:none; width:100%; justify-content:space-between; align-items:center;">
-            <button type="button" class="g-btn g-btn-secondary" onclick="goToOnboardingStep(2)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><polyline points="15 18 9 12 15 6"/></svg>
-              Back
-            </button>
-            <button type="button" class="g-btn g-btn-primary" onclick="finishOnboarding('watchlist')">
-              Open Vesper
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-left:4px;"><polyline points="9 18 15 12 9 6"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <!-- Standard Settings Footer -->
-        <div id="settingsFooterNav" style="display: flex; width: 100%; gap: 0.5rem; justify-content: space-between; align-items: center;">
-          <button class="g-btn g-btn-secondary" onclick="closeNtfyModal(); openAboutModal();">About VESPER</button>
-          <button class="g-btn" onclick="saveNtfySettings()">Save Settings</button>
-        </div>
+      <div class="modal-footer">
+        <button type="button" class="g-btn" onclick="closeWelcome()">Start</button>
       </div>
+    </div>
+  </div>
 
+  <!-- Settings: each change saves itself -->
+  <div id="settingsModal" class="modal-overlay" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-sheet-handle"></div>
+      <div class="modal-header">
+        <h2 id="settingsTitle">Settings</h2>
+        <button type="button" class="modal-close-btn" aria-label="Close" onclick="closeSettings()"><svg width="18" height="18" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <img id="modalProfileAvatar" class="profile-sheet-avatar" src="/images/icon-192.png" alt="" referrerpolicy="no-referrer">
+          <span class="setting-person"><strong id="modalProfileName"></strong><small id="modalProfileEmail"></small></span>
+          <button type="button" class="g-btn g-btn-secondary" onclick="closeSettings(); logoutFirebase();">Sign out</button>
+        </div>
+        <div class="push-box" data-push="always"></div>
+        <div id="ntfyRow" class="setting-row" hidden>
+          <span><strong>ntfy app</strong><small>Alerts still go to your ntfy topic too. <span id="ntfyGuessable">Yours is an older one that others could guess, so it's safer to turn it off.</span></small></span>
+          <button type="button" class="g-btn g-btn-secondary" onclick="turnOffNtfy()">Turn off</button>
+        </div>
+        <div id="installRow" class="setting-row" hidden>
+          <span><strong>Install Vesper</strong><small>Open it from your home screen like any other app.</small></span>
+          <button type="button" class="g-btn g-btn-secondary" onclick="installVesper()">Install</button>
+        </div>
+        <label class="setting-row">
+          <span><strong>Let people find me</strong><small>Anyone on Vesper can see your list and add you. Turn it off to show only friends.</small></span>
+          <span class="switch-control"><input type="checkbox" id="publicProfileToggle" onchange="changePublic(this)"><span class="switch-slider"></span></span>
+        </label>
+        <div class="setting-row">
+          <span><strong>Appearance</strong></span>
+          <button type="button" id="themeBtn" class="g-btn g-btn-secondary" onclick="toggleTheme()"></button>
+        </div>
+        <button type="button" class="about-link" onclick="closeSettings(); openAboutModal();">About Vesper</button>
+      </div>
     </div>
   </div>
 
@@ -1031,11 +601,11 @@
   </dialog>
   <div id="notices" class="notices" role="status" aria-live="polite"></div>
 
-  <script src="vendor/qrcode.js"></script>
-  <script src="safe.js?v=1"></script>
-  <script src="titles.js?v=1"></script>
-  <script src="ui.js?v=1"></script>
-  <script src="app.js?v=4.1"></script>
+  <script src="safe.js"></script>
+  <script src="titles.js"></script>
+  <script src="ui.js"></script>
+  <script src="notify.js"></script>
+  <script src="app.js"></script>
 </body>
 
 </html>

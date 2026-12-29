@@ -1,10 +1,8 @@
-import os
 import unittest
 from datetime import date
 from unittest import mock
 
 from tests import helpers  # noqa: F401
-import ntfy
 import titles
 
 TODAY = date(2030, 1, 1)
@@ -101,11 +99,3 @@ class RecommendTest(unittest.TestCase):
     def test_raises_when_every_seed_fails(self):
         with self.assertRaises(titles.Unavailable):
             titles.recommend([item(1)], {}, mock.Mock(side_effect=RuntimeError("down")))
-
-
-class TitleLinkTest(unittest.TestCase):
-    def test_link_uses_the_public_address(self):
-        with mock.patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://v.test/"}):
-            self.assertEqual(ntfy.title_url("tv", 5), "https://v.test/?title=tv-5")
-        with mock.patch.dict(os.environ, {"RENDER_EXTERNAL_URL": ""}):
-            self.assertIsNone(ntfy.title_url("tv", 5))

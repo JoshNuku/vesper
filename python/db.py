@@ -1,5 +1,4 @@
 import os
-import secrets
 import sqlite3
 from datetime import datetime, timezone
 
@@ -56,10 +55,6 @@ def get_connection():
 def _sql(query):
     """Queries are written with SQLite's ? placeholders; Postgres wants %s."""
     return query.replace("?", "%s") if get_db_url() else query
-
-def new_topic():
-    """ntfy topics work like passwords, so they must not be guessable."""
-    return f"vesper-{secrets.token_urlsafe(18)}"
 
 def to_utc(value):
     """Normalise an ISO time to 'YYYY-MM-DD HH:MM:SS' in UTC. No zone means UTC."""
@@ -383,6 +378,35 @@ def init_db():
             );
         """)
 
+        # Push subscriptions, one per device
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS push_subscriptions (
+                endpoint VARCHAR(1000) PRIMARY KEY,
+                user_id VARCHAR(128) NOT NULL,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+
+        # The in-app inbox. alert_key stops a retried alert appearing twice.
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS notifications (
+                id {"SERIAL PRIMARY KEY" if db_url else "INTEGER PRIMARY KEY AUTOINCREMENT"},
+                user_id VARCHAR(128) NOT NULL,
+                alert_key VARCHAR(255),
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                url TEXT NOT NULL,
+                is_read INTEGER DEFAULT 0,
+                created_at TIMESTAMP NOT NULL,
+                UNIQUE (user_id, alert_key)
+            );
+        """)
+
+        # Values the app makes for itself, such as its push signing key
+        cursor.execute("CREATE TABLE IF NOT EXISTS app_settings (name VARCHAR(64) PRIMARY KEY, value TEXT NOT NULL);")
+
         # 8. Safe Unique Index Migrations (ensures ON CONFLICT works even on upgraded schemas)
         try:
             cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS watchlist_user_tmdb_uq_idx ON watchlist (user_id, tmdb_id);")
@@ -447,18 +471,17 @@ def upsert_user(uid, email, display_name=None, photo_url=None):
         conn = get_connection()
         cursor = conn.cursor()
         existing = get_user(uid)
-        default_topic = new_topic()
         if not existing:
             if db_url:
                 cursor.execute("""
-                    INSERT INTO users (uid, email, display_name, photo_url, ntfy_topic)
-                    VALUES (%s, %s, %s, %s, %s);
-                """, (uid, email, display_name or email.split('@')[0], photo_url or "", default_topic))
+                    INSERT INTO users (uid, email, display_name, photo_url)
+                    VALUES (%s, %s, %s, %s);
+                """, (uid, email, display_name or email.split('@')[0], photo_url or ""))
             else:
                 cursor.execute("""
-                    INSERT INTO users (uid, email, display_name, photo_url, ntfy_topic)
-                    VALUES (?, ?, ?, ?, ?);
-                """, (uid, email, display_name or email.split('@')[0], photo_url or "", default_topic))
+                    INSERT INTO users (uid, email, display_name, photo_url)
+                    VALUES (?, ?, ?, ?);
+                """, (uid, email, display_name or email.split('@')[0], photo_url or ""))
         else:
             if db_url:
                 cursor.execute("""
@@ -489,7 +512,7 @@ def update_user_settings(uid, is_public=None, ntfy_topic=None, onboarded=None):
             return None
         
         new_public = is_public if is_public is not None else user["is_public"]
-        new_topic = ntfy_topic.strip() if ntfy_topic is not None and ntfy_topic.strip() else user["ntfy_topic"]
+        new_topic = ntfy_topic.strip() if ntfy_topic is not None else user["ntfy_topic"]
         new_onboarded = onboarded if onboarded is not None else user["onboarded"]
 
         if db_url:
@@ -1159,3 +1182,86 @@ def delete_custom_reminder(reminder_id, user_id):
         print("[DB ERROR] delete_custom_reminder failed:", e)
         return False
 
+def _query(sql, params=(), fetch=False):
+    """Run one statement written with ? placeholders."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(_sql(sql), params)
+        rows = [tuple(r) for r in cursor.fetchall()] if fetch else cursor.rowcount
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+def get_or_create_setting(name, make):
+    """A value made once and shared by every process that asks for it."""
+    find = lambda: _query("SELECT value FROM app_settings WHERE name = ?;", (name,), fetch=True)
+    rows = find()
+    if not rows:
+        _query("INSERT INTO app_settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING;", (name, make()))
+        rows = find()
+    return rows[0][0]
+
+def get_user_ids():
+    return [r[0] for r in _query("SELECT uid FROM users;", fetch=True)]
+
+def save_subscription(user_id, endpoint, p256dh, auth):
+    """A device belongs to whoever turned notifications on there last."""
+    _query("""
+        INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth) VALUES (?, ?, ?, ?)
+        ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
+    """, (endpoint, user_id, p256dh, auth))
+
+def delete_subscription(endpoint, user_id):
+    _query("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?;", (endpoint, user_id))
+
+def get_subscriptions(user_id):
+    rows = _query("SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10;",
+                  (user_id,), fetch=True)
+    return [dict(zip(("endpoint", "p256dh", "auth"), r)) for r in rows]
+
+def add_notification(user_id, title, body, url="/", alert_key=None):
+    _query("""
+        INSERT INTO notifications (user_id, alert_key, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (user_id, alert_key) DO NOTHING;
+    """, (user_id, alert_key, title, body, url, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
+
+def get_notifications(user_id):
+    rows = _query("SELECT id, title, body, url, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50;",
+                  (user_id,), fetch=True)
+    unread = _query("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0;", (user_id,), fetch=True)[0][0]
+    return {"unread": unread, "items": [
+        {"id": r[0], "title": r[1], "body": r[2], "url": r[3], "is_read": bool(r[4]), "created_at": utc_for_api(r[5])}
+        for r in rows]}
+
+def mark_notifications_read(user_id, up_to):
+    _query("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND id <= ?;", (user_id, up_to))
+
+def get_friend_events(user_id, limit=80):
+    """What this person's friends saved, rated and said, newest first."""
+    rows = _query("""
+        WITH friends AS (
+            SELECT DISTINCT CASE WHEN requester_id = ? THEN receiver_id ELSE requester_id END AS uid
+            FROM connections WHERE requester_id = ? OR receiver_id = ?
+        ), events AS (
+            SELECT 'saved' AS kind, user_id, tmdb_id, type, title, poster_path,
+                   CAST(NULL AS NUMERIC) AS score, CAST(NULL AS TEXT) AS note, added_at AS happened_at FROM watchlist
+            UNION ALL
+            SELECT 'rated', user_id, tmdb_id, CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+                   score, review, updated_at FROM ratings
+            UNION ALL
+            SELECT 'commented', user_id, tmdb_id, CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
+                   CAST(NULL AS NUMERIC), content, created_at FROM comments
+        )
+        SELECT e.kind, u.uid, u.display_name, u.photo_url, e.tmdb_id, e.type, e.title, e.poster_path, e.score, e.note, e.happened_at
+        FROM events e JOIN friends f ON f.uid = e.user_id JOIN users u ON u.uid = e.user_id
+        WHERE e.happened_at IS NOT NULL
+        ORDER BY e.happened_at DESC LIMIT ?;
+    """, (user_id, user_id, user_id, limit), fetch=True)
+    keys = ("kind", "uid", "display_name", "photo_url", "tmdb_id", "type", "title", "poster_path", "score", "text", "at")
+    events = [dict(zip(keys, r)) for r in rows]
+    for e in events:
+        e["score"] = clean_float(e["score"])
+        e["at"] = utc_for_api(e["at"])
+    return events

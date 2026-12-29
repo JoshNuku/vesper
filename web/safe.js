@@ -53,12 +53,6 @@ function toLocalInput(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/* ntfy topics work like passwords, so new ones must be unguessable. */
-function randomTopic() {
-  const bytes = crypto.getRandomValues(new Uint8Array(18));
-  return 'vesper-' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
-}
-
 if (typeof module !== 'undefined') {
-  module.exports = { escapeHtml, actionAttrs, safeImageUrl, tmdbImage, setTokenProvider, apiFetch, toLocalInput, randomTopic };
+  module.exports = { escapeHtml, actionAttrs, safeImageUrl, tmdbImage, setTokenProvider, apiFetch, toLocalInput };
 }

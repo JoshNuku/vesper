@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from tests.helpers import DbTestCase, db
+import alerts
 import checker
 
 
@@ -35,17 +36,75 @@ class ReleaseCheckTest(DbTestCase):
         self.addCleanup(get.stop)
 
     def test_repeated_checks_send_once(self):
-        with mock.patch.object(checker, "send_push_notification", return_value=True) as send:
+        with mock.patch.object(checker.alerts, "deliver", return_value=True) as send:
             checker.check_releases()
             checker.check_releases()
         self.assertEqual(send.call_count, 1)
 
     def test_failed_send_is_retried(self):
-        with mock.patch.object(checker, "send_push_notification", side_effect=[False, True]) as send:
+        with mock.patch.object(checker.alerts, "deliver", side_effect=[False, True]) as send:
             checker.check_releases()
             checker.check_releases()
             checker.check_releases()
         self.assertEqual(send.call_count, 2)
+
+
+    def test_alert_says_when_and_links_to_the_title(self):
+        with mock.patch.object(checker.alerts, "deliver", return_value=True) as deliver:
+            checker.check_releases()
+        user, title, body = deliver.call_args.args
+        self.assertEqual((user, title), ("u", "Show"))
+        self.assertIn("tomorrow", body)
+        self.assertEqual(deliver.call_args.kwargs["url"], "/?title=tv-7")
+
+
+class DeliverTest(DbTestCase):
+    SUB = ("https://fcm.googleapis.com/fcm/send/abc", "p", "a")
+
+    def setUp(self):
+        super().setUp()
+        self.add_user("u")
+        for name, module, result in (("push", alerts.push, "sent"), ("ntfy", alerts.ntfy, True)):
+            patch = mock.patch.object(module, "send", return_value=result)
+            setattr(self, name, patch.start())
+            self.addCleanup(patch.stop)
+
+    def test_kept_in_the_inbox_even_with_no_device(self):
+        self.assertTrue(alerts.deliver("u", "Hi", "there", url="/?title=tv-7"))
+        item = db.get_notifications("u")["items"][0]
+        self.assertEqual((item["title"], item["body"], item["url"], item["is_read"]), ("Hi", "there", "/?title=tv-7", False))
+        self.push.assert_not_called()
+        self.ntfy.assert_not_called()
+
+    def test_no_link_is_sent_when_the_address_is_unknown(self):
+        db.update_user_settings("u", ntfy_topic="mine")
+        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": ""}):
+            alerts.deliver("u", "Hi", "there")
+        self.assertIsNone(self.ntfy.call_args.kwargs["click"])
+
+    def test_goes_to_every_device_and_an_existing_topic(self):
+        db.save_subscription("u", *self.SUB)
+        db.save_subscription("u", "https://web.push.apple.com/x", "p", "a")
+        db.update_user_settings("u", ntfy_topic="mine")
+        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://v.test/"}):
+            self.assertTrue(alerts.deliver("u", "Hi", "there", url="/?title=tv-7"))
+        self.assertEqual(self.push.call_count, 2)
+        self.assertEqual(self.ntfy.call_args.args[0], "mine")
+        self.assertEqual(self.ntfy.call_args.kwargs["click"], "https://v.test/?title=tv-7")
+
+    def test_a_retry_does_not_repeat_the_inbox_entry(self):
+        db.save_subscription("u", *self.SUB)
+        self.push.return_value = "failed"
+        self.assertFalse(alerts.deliver("u", "Hi", "there", key="k"))
+        self.push.return_value = "sent"
+        self.assertTrue(alerts.deliver("u", "Hi", "there", key="k"))
+        self.assertEqual(len(db.get_notifications("u")["items"]), 1)
+
+    def test_a_device_that_is_gone_is_forgotten(self):
+        db.save_subscription("u", *self.SUB)
+        self.push.return_value = "gone"
+        self.assertTrue(alerts.deliver("u", "Hi", "there"))
+        self.assertEqual(db.get_subscriptions("u"), [])
 
 
 class ReminderTimeTest(DbTestCase):

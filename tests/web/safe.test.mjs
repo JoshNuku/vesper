@@ -63,8 +63,3 @@ test('toLocalInput round-trips through a datetime-local field', () => {
   assert.match(local, /^\d{4}-\d\d-\d\dT\d\d:\d\d$/);
   assert.equal(new Date(local).getTime(), new Date(iso).getTime());
 });
-
-test('randomTopic is long, valid for ntfy and different each time', () => {
-  assert.match(safe.randomTopic(), /^vesper-[A-Za-z0-9_-]{24}$/);
-  assert.notEqual(safe.randomTopic(), safe.randomTopic());
-});

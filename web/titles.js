@@ -48,12 +48,6 @@ function watchCountries(details, always) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/* Notifications link to /?title=tv-123. */
-function titleFromUrl(search) {
-  const match = (new URLSearchParams(search).get('title') || '').match(/^(movie|tv)-(\d{1,12})$/);
-  return match ? { type: match[1], id: Number(match[2]) } : null;
-}
-
 if (typeof module !== 'undefined') {
-  module.exports = { countdown, homeRegion, watchOptions, watchCountries, titleFromUrl };
+  module.exports = { countdown, homeRegion, watchOptions, watchCountries };
 }

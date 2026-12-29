@@ -22,6 +22,7 @@ class ServerTestCase(DbTestCase):
         super().setUp()
         for uid in ("ann", "bob", "cat"):
             self.add_user(uid)
+            db.update_user_settings(uid, ntfy_topic=f"secret-{uid}")
         self.send = self.patch(server.ntfy, "send", return_value=True)
         self.patch(server, "verify_token", side_effect=fake_verify)
         self.tmdb = self.patch(server, "tmdb_get", return_value={"results": []})
@@ -57,9 +58,11 @@ class SignInTest(ServerTestCase):
         calls = [("GET", p) for p in (
             "/api/watchlist?user_id=ann", "/api/user/profile?uid=ann", "/api/users/search", "/api/connections?user_id=ann",
             "/api/ratings?tmdb_id=1", "/api/comments?tmdb_id=1", "/api/reminders?user_id=ann",
-            "/api/user/activity?user_id=ann", "/api/upcoming", "/api/for-you")]
+            "/api/user/activity?user_id=ann", "/api/upcoming", "/api/for-you", "/api/feed",
+            "/api/notifications", "/api/push/key")]
         calls += [("POST", p) for p in (
-            "/api/user/sync", "/api/user/settings", "/api/ntfy/test", "/api/watchlist", "/api/watchlist/remove",
+            "/api/user/sync", "/api/user/settings", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
+            "/api/notifications/read", "/api/watchlist", "/api/watchlist/remove",
             "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
             "/api/reminders", "/api/reminders/update", "/api/reminders/delete")]
         calls += [("DELETE", p + "?user_id=ann&tmdb_id=1&rating_id=1&comment_id=1&reminder_id=1") for p in (
@@ -230,3 +233,94 @@ class ListsTest(ServerTestCase):
         with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://v.test"}):
             server.process_pending_reminders()
         self.assertEqual(self.send.call_args.kwargs["click"], "https://v.test/?title=tv-5")
+
+
+class DeviceTest(ServerTestCase):
+    SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": {"p256dh": "B" * 87, "auth": "a" * 22}}
+
+    def test_only_known_push_services_are_accepted(self):
+        for endpoint in ("http://fcm.googleapis.com/x", "https://127.0.0.1/x", "https://evil.test/x", "https://fcm.googleapis.com.evil.test/x",
+                         "https://u@fcm.googleapis.com/x", "https://fcm.googleapis.com:22/x", "", None, 5):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.call("POST", "/api/push/subscribe", {**self.SUB, "endpoint": endpoint}, "ann")[0], 400)
+        self.assertEqual(self.call("POST", "/api/push/subscribe", {**self.SUB, "keys": "x"}, "ann")[0], 400)
+        self.assertEqual(self.call("POST", "/api/push/subscribe", self.SUB, "ann")[0], 200)
+
+    def test_a_device_belongs_to_whoever_signed_in_last(self):
+        self.call("POST", "/api/push/subscribe", self.SUB, "ann")
+        self.call("POST", "/api/push/subscribe", self.SUB, "bob")
+        self.assertEqual((len(db.get_subscriptions("ann")), len(db.get_subscriptions("bob"))), (0, 1))
+        self.call("POST", "/api/push/unsubscribe", {"endpoint": self.SUB["endpoint"]}, "ann")
+        self.assertEqual(len(db.get_subscriptions("bob")), 1)
+        self.call("POST", "/api/push/unsubscribe", {"endpoint": self.SUB["endpoint"]}, "bob")
+        self.assertEqual(db.get_subscriptions("bob"), [])
+
+    def test_key_stays_the_same(self):
+        first = self.call("GET", "/api/push/key", user="ann")[1]["key"]
+        self.assertEqual(len(first), 87)
+        self.assertEqual(self.call("GET", "/api/push/key", user="bob")[1]["key"], first)
+
+    def test_test_push_reports_failure(self):
+        self.assertEqual(self.call("POST", "/api/push/test", {}, "ann")[0], 502)
+        self.call("POST", "/api/push/subscribe", self.SUB, "ann")
+        with mock.patch.object(server.alerts.push, "send", return_value="sent"):
+            self.assertEqual(self.call("POST", "/api/push/test", {}, "ann")[0], 200)
+        self.assertEqual(self.call("GET", "/api/notifications", user="ann")[1]["items"], [])
+
+
+class InboxTest(ServerTestCase):
+    def test_each_person_reads_only_their_own(self):
+        self.call("POST", "/api/connections", {"receiver_id": "bob"}, "ann")
+        box = self.call("GET", "/api/notifications", user="bob")[1]
+        self.assertEqual((box["unread"], box["items"][0]["url"]), (1, "/?tab=friends"))
+        last = box["items"][0]["id"]
+        self.assertEqual(self.call("GET", "/api/notifications", user="ann")[1], {"items": [], "unread": 0})
+        self.call("POST", "/api/notifications/read", {"up_to": last}, "ann")
+        self.assertEqual(self.call("GET", "/api/notifications", user="bob")[1]["unread"], 1)
+        server.alerts.deliver("bob", "Newer", "arrived meanwhile")
+        self.call("POST", "/api/notifications/read", {"up_to": last}, "bob")
+        self.assertEqual(self.call("GET", "/api/notifications", user="bob")[1]["unread"], 1)
+
+    def test_turning_ntfy_off(self):
+        db.update_user_settings("ann", ntfy_topic="mine")
+        self.call("POST", "/api/user/settings", {"is_public": False}, "ann")
+        self.assertEqual(db.get_user("ann")["ntfy_topic"], "mine")
+        self.call("POST", "/api/user/settings", {"ntfy_topic": ""}, "ann")
+        self.assertFalse(db.get_user("ann")["ntfy_topic"])
+
+
+class FeedTest(ServerTestCase):
+    def save(self, user, *ids):
+        for i in ids:
+            db.add_to_watchlist({"tmdb_id": i, "type": "movie", "title": f"T{i}"}, user)
+
+    def test_shows_friends_only_and_groups_saves(self):
+        self.call("POST", "/api/connections", {"receiver_id": "bob"}, "ann")
+        self.save("bob", 1, 2, 3)
+        self.save("cat", 9)
+        self.save("ann", 8)
+        feed = self.call("GET", "/api/feed", user="ann")[1]
+        self.assertEqual(len(feed), 1)
+        self.assertEqual((feed[0]["user"]["display_name"], feed[0]["kind"]), ("bob", "saved"))
+        self.assertEqual({t["tmdb_id"] for t in feed[0]["titles"]}, {1, 2, 3})
+        self.assertEqual(self.call("GET", "/api/feed", user="cat")[1], [])
+
+    def test_ratings_and_comments_carry_a_title_but_no_private_fields(self):
+        self.tmdb.return_value = {"title": "Heat", "poster_path": "/h.jpg"}
+        self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")
+        db.add_rating("bob", 5001, 4, "Great")
+        db.add_comment("bob", 5001, "Again?")
+        feed = self.call("GET", "/api/feed", user="ann")[1]
+        self.assertEqual({(e["kind"], e["text"], e["titles"][0]["title"]) for e in feed},
+                         {("rated", "Great", "Heat"), ("commented", "Again?", "Heat")})
+        self.assertNotIn("example.test", json.dumps(feed))
+
+
+class AppFilesTest(ServerTestCase):
+    def test_install_files_have_the_types_browsers_need(self):
+        for path, kind in (("/manifest.webmanifest", "application/manifest+json"), ("/sw.js", "text/javascript"),
+                           ("/images/icon-192.png", "image/png")):
+            with self.subTest(path=path):
+                req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}", method="HEAD")
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    self.assertEqual(r.headers.get_content_type(), kind)

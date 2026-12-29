@@ -22,7 +22,10 @@ if os.path.exists(env_path):
                 k, v = line.split('=', 1)
                 os.environ.setdefault(k.strip(), v.strip())
 
+import alerts  # noqa: E402
+import feed  # noqa: E402
 import ntfy  # noqa: E402
+import push  # noqa: E402
 import titles  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
 from db import (  # noqa: E402
@@ -33,6 +36,7 @@ from db import (  # noqa: E402
     add_comment, get_comments, get_comment, delete_comment, get_user_activity,
     add_custom_reminder, update_custom_reminder, get_user_reminders, get_due_reminders,
     mark_reminder_sent, delete_custom_reminder, claim_alert, release_alert,
+    save_subscription, delete_subscription, get_notifications, mark_notifications_read, get_friend_events,
 )
 
 PORT = int(os.getenv("PORT", 8000))
@@ -82,12 +86,6 @@ def get_media_brief(tmdb_id, media_type="movie"):
     return {"title": f"Media #{t_id}", "poster_path": None, "type": media_type}
 
 
-def notify(user, title, message, tags):
-    """Push to a user, if they have a topic. A failed push never fails the request."""
-    if user and user.get('ntfy_topic'):
-        ntfy.send(user['ntfy_topic'], title, message, tags=tags)
-
-
 def display_name(user, fallback="Someone"):
     return (user or {}).get('display_name') or fallback
 
@@ -111,6 +109,13 @@ def require_media_type(value):
 
 
 class CustomHandler(http.server.SimpleHTTPRequestHandler):
+    # Some Windows machines map these wrongly, and then the app can't install
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        '.js': 'text/javascript',
+        '.webmanifest': 'application/manifest+json',
+    }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WEB_DIR, **kwargs)
 
@@ -247,12 +252,35 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             raise HttpError(404, "User not found.")
         return user
 
+    # --- Notifications ---
+
+    def inbox(self, me, q):
+        return get_notifications(me['uid'])
+
+    def read_inbox(self, me, body):
+        mark_notifications_read(me['uid'], require_id(body.get('up_to'), 'up_to'))
+        return {"status": "success"}
+
+    def push_key(self, me, q):
+        return {"key": push.public_key()}
+
+    def subscribe(self, me, body):
+        endpoint, keys = body.get('endpoint'), body.get('keys')
+        if not push.valid_endpoint(endpoint) or not isinstance(keys, dict) \
+                or not push.valid_key(keys.get('p256dh')) or not push.valid_key(keys.get('auth')):
+            raise HttpError(400, "This browser's notification service isn't supported.")
+        save_subscription(me['uid'], endpoint, keys['p256dh'], keys['auth'])
+        return {"status": "success"}
+
+    def unsubscribe(self, me, body):
+        delete_subscription(str(require(body.get('endpoint'), "Missing endpoint.")), me['uid'])
+        return {"status": "success"}
+
     def test_push(self, me, body):
-        topic = body.get('ntfy_topic')
-        if not ntfy.valid_topic(topic):
-            raise HttpError(400, "Missing or invalid topic.")
-        if not ntfy.send(topic, "VESPER Alert Test", "Your push notifications are working!", tags="tada,clapper"):
-            raise HttpError(502, "Could not reach ntfy.")
+        sent = alerts.push_to_devices(me['uid'], {
+            "title": "Notifications are on", "body": "This is what a Vesper alert looks like.", "url": "/"})
+        if not any(sent):
+            raise HttpError(502, "Couldn't reach this device. Turn notifications off and on again.")
         return {"status": "success"}
 
     # --- Watchlist ---
@@ -283,10 +311,10 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
 
         owner_id = body.get('copied_from_uid')
         if owner_id and owner_id != me['uid'] and can_view_watchlist(me['uid'], owner_id):
-            title = item.get('title') or "a title"
-            notify(get_user(owner_id), "Watchlist Activity",
-                   f"✨ '{display_name(get_user(me['uid']))}' added '{title}' from your watchlist into theirs!",
-                   "sparkles,clapper")
+            media_type = 'tv' if item.get('type') == 'tv' else 'movie'
+            alerts.deliver(owner_id, display_name(get_user(me['uid'])),
+                           f"Saved {item.get('title') or 'a title'} from your watchlist",
+                           url=alerts.title_path(media_type, int(item['tmdb_id'])))
         return {"status": "success"}
 
     def remove_title(self, me, q):
@@ -311,9 +339,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not manage_connection(me['uid'], other, action):
             raise HttpError(403, "This person can't be added.")
         if action == 'request' and not already_friends:
-            notify(get_user(other), "New Friend Connection",
-                   f"🤝 '{display_name(get_user(me['uid']))}' added you as a friend on VESPER!",
-                   "handshake,busts_in_silhouette")
+            alerts.deliver(other, display_name(get_user(me['uid'])), "Added you as a friend", url="/?tab=friends",
+                           tags="busts_in_silhouette")
         return {"status": "success"}
 
     # --- Ratings and comments ---
@@ -346,20 +373,29 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not add_comment(me['uid'], tmdb_id, content, target_user_id=target_id, parent_id=parent_id):
             raise HttpError(500, "Could not post your comment.")
 
-        name = display_name(get_user(me['uid']))
+        recipient = None
         if parent_id:
             parent = get_comment(parent_id)
             if parent and parent['user_id'] != me['uid']:
-                notify(get_user(parent['user_id']), f"New Reply from {name}",
-                       f"{name} replied: \"{content[:60]}\"", "speech_balloon,clapper")
+                recipient, verb = parent['user_id'], "Replied"
         elif target_id and target_id != me['uid'] and can_view_watchlist(me['uid'], target_id):
-            notify(get_user(target_id), f"New Comment from {name}",
-                   f"{name} commented on {body.get('media_title') or 'a title'}: \"{content[:60]}\"",
-                   "speech_balloon,clapper")
+            recipient, verb = target_id, f"On {body.get('media_title') or 'a title'}"
+        if recipient:
+            media_type = body.get('media_type')
+            if media_type not in ('movie', 'tv'):
+                media_type = get_media_brief(tmdb_id)['type']
+            alerts.deliver(recipient, display_name(get_user(me['uid'])), f"{verb}: \"{content[:80]}\"",
+                           url=alerts.title_path(media_type, tmdb_id), tags="speech_balloon")
         return {"status": "success"}
 
     def remove_comment(self, me, q):
         return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
+
+    def friends_feed(self, me, q):
+        entries = feed.group(get_friend_events(me['uid']))
+        for title in (t for entry in entries for t in entry['titles'] if not t['title']):
+            title.update(get_media_brief(title['tmdb_id']))
+        return entries
 
     def activity(self, me, q):
         activity = get_user_activity(me['uid'])
@@ -418,6 +454,9 @@ GET_ROUTES = {
     '/api/users/search': (CustomHandler.find_users, False),
     '/api/connections': (CustomHandler.connections, False),
     '/api/watchlist': (CustomHandler.watchlist, False),
+    '/api/feed': (CustomHandler.friends_feed, False),
+    '/api/notifications': (CustomHandler.inbox, False),
+    '/api/push/key': (CustomHandler.push_key, False),
     '/api/upcoming': (CustomHandler.upcoming, False),
     '/api/for-you': (CustomHandler.for_you, False),
     '/api/ratings': (CustomHandler.ratings, False),
@@ -427,7 +466,10 @@ GET_ROUTES = {
 POST_ROUTES = {
     '/api/user/sync': (CustomHandler.sync_user, False),
     '/api/user/settings': (CustomHandler.settings, False),
-    '/api/ntfy/test': (CustomHandler.test_push, False),
+    '/api/notifications/read': (CustomHandler.read_inbox, False),
+    '/api/push/subscribe': (CustomHandler.subscribe, False),
+    '/api/push/unsubscribe': (CustomHandler.unsubscribe, False),
+    '/api/push/test': (CustomHandler.test_push, False),
     '/api/watchlist': (CustomHandler.add_title, False),
     '/api/watchlist/remove': (CustomHandler.remove_title, False),
     '/api/connections': (CustomHandler.change_connection, False),
@@ -455,14 +497,9 @@ def process_pending_reminders():
         try:
             if not claim_alert(rem['user_id'], key):
                 continue
-            user = get_user(rem['user_id'])
-            delivered = bool(user and user.get('ntfy_topic')) and ntfy.send(
-                user['ntfy_topic'],
-                f"⏰ Time to Watch: {rem['media_title']}",
-                rem.get('note') or f"Your scheduled watch reminder for '{rem['media_title']}' is here! Enjoy the show.",
-                tags="alarm_clock,movie_camera",
-                click=ntfy.title_url(rem['media_type'], rem['tmdb_id']),
-            )
+            delivered = alerts.deliver(
+                rem['user_id'], f"Time to watch {rem['media_title']}", rem.get('note') or "You asked for a reminder.",
+                url=alerts.title_path(rem['media_type'], rem['tmdb_id']), key=key, tags="alarm_clock", urgent=True)
             if delivered:
                 mark_reminder_sent(rem['id'])
                 sent_count += 1

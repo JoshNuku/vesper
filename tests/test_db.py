@@ -43,14 +43,8 @@ class PrivacyTest(DbTestCase):
                          [{"uid": "u1", "display_name": "Ann", "photo_url": ""}])
         self.assertEqual(db.get_public_users(query="example.test"), [])
 
-    def test_new_topic_is_random_and_survives_sign_in(self):
-        uid = "abcdefgh12345"
-        first = self.add_user(uid)["ntfy_topic"]
-        self.assertRegex(first, r"^vesper-[A-Za-z0-9_-]{20,}$")
-        self.assertNotIn(uid[:8], first)
-        self.assertNotEqual(first, db.new_topic())
-        db.upsert_user(uid, "a@b.c", "Ann", "")
-        self.assertEqual(db.get_user(uid)["ntfy_topic"], first)
+    def test_new_accounts_have_no_topic(self):
+        self.assertFalse(self.add_user("abcdefgh12345")["ntfy_topic"])
 
     def test_existing_guessable_topic_keeps_working(self):
         self.add_user("abcdefgh1")

@@ -1,10 +1,11 @@
 // Global Application State
 let watchlist = [];
 let currentUser = null;
-let activeTab = 'watchlist';
+let activeTab = 'home';
 let currentSelectedFriend = null;
 let upcomingTitles = [];
-let linkedTitle = titleFromUrl(location.search);
+let linkedPlace = placeFromUrl('/' + location.search);
+let isOffline = false;
 
 // Live Firebase Configuration for VESPER
 const defaultFirebaseConfig = {
@@ -77,7 +78,13 @@ async function startSession() {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     rememberUser(await res.json());
+    isOffline = false;
   } catch (e) {
+    const noConnection = e instanceof TypeError || e.code === 'auth/network-request-failed';
+    if (noConnection && currentUser && currentUser.uid === firebase.auth().currentUser.uid) {
+      openOffline();
+      return;
+    }
     console.error('Failed to load account:', e);
     endSession();
     showError("You're signed in, but Vesper couldn't load your account. Please try again.");
@@ -85,13 +92,46 @@ async function startSession() {
   }
   updateAuthUI(true);
   await loadWatchlist();
-  enterAppDirectly(activeTab || 'watchlist');
-  if (!currentUser.onboarded) openNtfyModal(false);
-  if (linkedTitle) {
-    openDetailsPage(linkedTitle.id, linkedTitle.type);
-    linkedTitle = null;
-    history.replaceState(null, '', location.pathname);
+  if (linkedPlace) {
+    enterAppDirectly('home');
+    openPlace(linkedPlace);
+    linkedPlace = null;
+    history.replaceState(history.state, '', location.pathname);
+  } else {
+    enterAppDirectly(activeTab);
   }
+  if (!currentUser.onboarded) openWelcome();
+  loadInbox().catch(e => console.warn('Could not load notifications:', e));
+  keepSubscription().catch(e => console.warn('Could not refresh notifications:', e));
+}
+
+/* No connection: show the list as it was last time. */
+function openOffline() {
+  isOffline = true;
+  try {
+    ({ watchlist, upcomingTitles } = JSON.parse(localStorage.getItem('vesper_offline')) || { watchlist: [], upcomingTitles: [] });
+  } catch (e) {
+    console.warn('No offline copy:', e);
+  }
+  updateAuthUI(true);
+  enterAppDirectly('watchlist');
+  showNotice("You're offline. This is your list from last time.");
+}
+
+function keepOfflineCopy() {
+  if (!isOffline) localStorage.setItem('vesper_offline', JSON.stringify({ watchlist, upcomingTitles }));
+}
+
+window.addEventListener('online', () => { if (isOffline) startSession(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && currentUser && !isOffline && firebaseInitialized) loadInbox().catch(() => {});
+});
+
+/* Go to a place named by a notification or link. */
+function openPlace(place) {
+  const target = typeof place === 'string' ? placeFromUrl(place) : place;
+  if (!target) return switchTab('home');
+  return target.title ? openDetailsPage(target.title.id, target.title.type) : switchTab(target.tab);
 }
 
 function endSession() {
@@ -100,7 +140,10 @@ function endSession() {
   upcomingTitles = [];
   userReminders = [];
   userActivityData = { ratings: [], comments: [] };
+  inbox = { items: [], unread: 0 };
+  showUnread();
   localStorage.removeItem('vesper_current_user');
+  localStorage.removeItem('vesper_offline');
   updateAuthUI(false);
   showLandingPage();
 }
@@ -170,6 +213,7 @@ async function loginWithGoogle() {
 }
 
 async function logoutFirebase() {
+  await turnOffNotifications(); // while we can still tell the server
   try {
     if (firebaseInitialized) await firebase.auth().signOut();
   } catch (e) {
@@ -191,338 +235,52 @@ function closeAboutModal() {
   if (modal) modal.style.display = 'none';
 }
 
-let currentOnboardingStep = 1;
-
-function openNtfyModal(isEdit = false) {
-  const modal = document.getElementById('ntfyModal');
-  const stepIndicator = document.getElementById('onboardingStepIndicator');
-  const wizardView = document.getElementById('onboardingWizardView');
-  const settingsView = document.getElementById('accountSettingsView');
-  const onboardingFooterNav = document.getElementById('onboardingFooterNav');
-  const settingsFooterNav = document.getElementById('settingsFooterNav');
-  const modalTitle = document.getElementById('ntfyModalTitle');
-
-  const cleanTopic = sanitizeNtfyTopic(currentUser ? currentUser.ntfy_topic : '');
-  const avatarUrl = currentUser ? (currentUser.photo_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(currentUser.uid || 'user')}`) : 'https://api.dicebear.com/7.x/avataaars/svg?seed=user';
-  const firstName = currentUser && currentUser.display_name ? currentUser.display_name.trim().split(' ')[0] : 'there';
-
-  if (!isEdit) {
-    // --- ONBOARDING WIZARD MODE ---
-    if (modalTitle) modalTitle.innerText = 'Welcome to VESPER';
-    if (stepIndicator) stepIndicator.style.display = 'flex';
-    if (wizardView) wizardView.style.display = 'block';
-    if (settingsView) settingsView.style.display = 'none';
-    if (onboardingFooterNav) onboardingFooterNav.style.display = 'block';
-    if (settingsFooterNav) settingsFooterNav.style.display = 'none';
-
-    // Step 1 Profile info
-    const onboardAvatar = document.getElementById('onboardUserAvatar');
-    const onboardGreeting = document.getElementById('onboardGreeting');
-    const onboardPublicToggle = document.getElementById('onboardPublicToggle');
-    if (onboardAvatar) onboardAvatar.src = avatarUrl;
-    if (onboardGreeting) onboardGreeting.innerText = `Welcome, ${firstName}!`;
-    if (onboardPublicToggle && currentUser) onboardPublicToggle.checked = currentUser.is_public !== false;
-
-    // Step 2 Setup info
-    const topicInput = document.getElementById('ntfyTopicInput');
-    if (topicInput) {
-      topicInput.value = cleanTopic;
-      topicInput.oninput = () => {
-        const t = sanitizeNtfyTopic(topicInput.value);
-        updateNtfyQRCode(t);
-      };
-    }
-    updateNtfyQRCode(cleanTopic);
-
-    goToOnboardingStep(1);
-
-  } else {
-    // --- STANDARD SETTINGS MODE ---
-    if (modalTitle) modalTitle.innerText = 'Account & Settings';
-    if (stepIndicator) stepIndicator.style.display = 'none';
-    if (wizardView) wizardView.style.display = 'none';
-    if (settingsView) settingsView.style.display = 'block';
-    if (onboardingFooterNav) onboardingFooterNav.style.display = 'none';
-    if (settingsFooterNav) settingsFooterNav.style.display = 'flex';
-
-    // Update profile card elements
-    const modalAvatar = document.getElementById('modalProfileAvatar');
-    const modalName = document.getElementById('modalProfileName');
-    const modalEmail = document.getElementById('modalProfileEmail');
-    const publicToggle = document.getElementById('publicProfileToggle');
-    const settingsTopicInput = document.getElementById('settingsNtfyTopicInput');
-
-    if (modalAvatar) modalAvatar.src = avatarUrl;
-    if (modalName) modalName.innerText = (currentUser ? currentUser.display_name : null) || 'VESPER Member';
-    if (modalEmail) modalEmail.innerText = (currentUser ? currentUser.email : null) || '';
-    if (publicToggle && currentUser) publicToggle.checked = currentUser.is_public !== false;
-    if (settingsTopicInput) {
-      settingsTopicInput.value = cleanTopic;
-      settingsTopicInput.oninput = () => {
-        updateNtfySubscribeLink(settingsTopicInput.value.trim());
-      };
-    }
-    updateNtfySubscribeLink(cleanTopic);
-    document.getElementById('topicPrivacyNotice').style.display = hasGuessableTopic() ? 'block' : 'none';
-  }
-
-  if (modal) modal.style.display = 'flex';
+function openWelcome() {
+  document.getElementById('welcomePublicToggle').checked = currentUser.is_public !== false;
+  document.getElementById('welcomeModal').style.display = 'flex';
+  showPushState();
 }
 
-function closeNtfyModal() {
-  const modal = document.getElementById('ntfyModal');
-  if (modal) modal.style.display = 'none';
+async function closeWelcome() {
+  document.getElementById('welcomeModal').style.display = 'none';
+  await saveSettings({ onboarded: true, is_public: document.getElementById('welcomePublicToggle').checked });
 }
 
-function goToOnboardingStep(stepNum) {
-  currentOnboardingStep = stepNum;
-
-  // Step views
-  const step1 = document.getElementById('onboardStep1');
-  const step2 = document.getElementById('onboardStep2');
-  const step3 = document.getElementById('onboardStep3');
-
-  if (step1) step1.style.display = (stepNum === 1) ? 'block' : 'none';
-  if (step2) step2.style.display = (stepNum === 2) ? 'block' : 'none';
-  if (step3) step3.style.display = (stepNum === 3) ? 'block' : 'none';
-
-  // Step indicators
-  const p1 = document.getElementById('stepPill1');
-  const p2 = document.getElementById('stepPill2');
-  const p3 = document.getElementById('stepPill3');
-
-  if (p1 && p2 && p3) {
-    p1.className = 'onboarding-step-pill' + (stepNum === 1 ? ' active' : (stepNum > 1 ? ' completed' : ''));
-    p2.className = 'onboarding-step-pill' + (stepNum === 2 ? ' active' : (stepNum > 2 ? ' completed' : ''));
-    p3.className = 'onboarding-step-pill' + (stepNum === 3 ? ' active' : '');
-  }
-
-  // Footer nav
-  const nav1 = document.getElementById('onboardNavStep1');
-  const nav2 = document.getElementById('onboardNavStep2');
-  const nav3 = document.getElementById('onboardNavStep3');
-
-  if (nav1) nav1.style.display = (stepNum === 1) ? 'flex' : 'none';
-  if (nav2) nav2.style.display = (stepNum === 2) ? 'flex' : 'none';
-  if (nav3) nav3.style.display = (stepNum === 3) ? 'flex' : 'none';
-
-  // Update QR code if on step 2
-  if (stepNum === 2) {
-    const topicInput = document.getElementById('ntfyTopicInput');
-    const topic = sanitizeNtfyTopic(topicInput ? topicInput.value : '');
-    updateNtfyQRCode(topic || myTopic());
-  }
+function openSettings() {
+  document.getElementById('publicProfileToggle').checked = currentUser.is_public !== false;
+  document.getElementById('ntfyRow').hidden = !currentUser.ntfy_topic;
+  // Topics made for early accounts came from the user ID, so others can guess them
+  document.getElementById('ntfyGuessable').hidden = currentUser.ntfy_topic !== `vesper-${currentUser.uid.substring(0, 8)}`;
+  document.getElementById('settingsModal').style.display = 'flex';
+  showInstallRow();
+  showPushState();
 }
 
-function updateNtfyQRCode(topic) {
-  const clean = sanitizeNtfyTopic(topic);
-  const qrBox = document.getElementById('onboardQrImage');
-  const subscribeBtn = document.getElementById('onboardSubscribeBtn');
-  const ntfyUrl = `https://ntfy.sh/${encodeURIComponent(clean)}`;
-
-  // Drawn here rather than by a web service, so the topic stays private
-  if (qrBox) {
-    const qr = qrcode(0, 'M');
-    qr.addData(ntfyUrl);
-    qr.make();
-    qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
-  }
-  if (subscribeBtn) {
-    subscribeBtn.href = ntfyUrl;
-  }
+function closeSettings() {
+  document.getElementById('settingsModal').style.display = 'none';
 }
 
-function copyNtfyLink() {
-  const topicInput = document.getElementById('ntfyTopicInput');
-  const topic = sanitizeNtfyTopic(topicInput ? topicInput.value : '') || myTopic();
-  const url = `https://ntfy.sh/${topic}`;
-
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(() => {
-      showCopyLinkFeedback();
-    }).catch(() => {
-      prompt("Copy your topic link below:", url);
-    });
-  } else {
-    prompt("Copy your topic link below:", url);
-  }
-}
-
-function showCopyLinkFeedback() {
-  const btnText = document.getElementById('copyLinkBtnText');
-  if (btnText) {
-    const original = btnText.innerText;
-    btnText.innerText = 'Copied Link!';
-    setTimeout(() => {
-      btnText.innerText = original;
-    }, 2500);
-  }
-}
-
-async function skipOnboarding() {
-  if (currentUser) {
-    try {
-      const res = await apiFetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          onboarded: true
-        })
-      });
-      if (res.ok) {
-        rememberUser(await res.json());
-      }
-    } catch (e) {
-      console.warn("Could not save skip state:", e);
-    }
-  }
-  closeNtfyModal();
-  enterAppDirectly('watchlist');
-}
-
-async function finishOnboarding(preferredTab = 'watchlist') {
-  const topicInput = document.getElementById('ntfyTopicInput');
-  const publicToggle = document.getElementById('onboardPublicToggle');
-
-  const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || myTopic();
-  const is_public = publicToggle ? publicToggle.checked : true;
-
-  if (currentUser) {
-    try {
-      const res = await apiFetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ntfy_topic: ntfy_topic,
-          is_public: is_public,
-          onboarded: true
-        })
-      });
-      if (res.ok) {
-        rememberUser(await res.json());
-      }
-    } catch (e) {
-      console.error("Error saving onboarding settings:", e);
-    }
-  }
-  closeNtfyModal();
-  enterAppDirectly(preferredTab);
-}
-
-async function saveNtfySettings() {
-  const topicInput = document.getElementById('settingsNtfyTopicInput');
-  const publicToggle = document.getElementById('publicProfileToggle');
-
-  const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || myTopic();
-  const is_public = publicToggle ? publicToggle.checked : true;
-
-  if (currentUser) {
-    try {
-      const res = await apiFetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ntfy_topic: ntfy_topic,
-          is_public: is_public,
-          onboarded: true
-        })
-      });
-      if (res.ok) {
-        rememberUser(await res.json());
-        showNotice('Settings saved');
-      } else {
-        const data = await res.json().catch(() => ({}));
-        showError('Failed to save settings: ' + (data.error || 'Server error'));
-        return;
-      }
-    } catch (e) {
-      console.error(e);
-      showError('Failed to save settings: ' + e.message);
-    }
-  }
-  closeNtfyModal();
-}
-
-function myTopic() {
-  return (currentUser && currentUser.ntfy_topic) || '';
-}
-
-/* Older accounts got a topic made from their user ID, which others can guess. */
-function hasGuessableTopic() {
-  return Boolean(currentUser) && myTopic() === `vesper-${currentUser.uid.substring(0, 8)}`;
-}
-
-function generatePrivateTopic() {
-  const topic = randomTopic();
-  document.getElementById('settingsNtfyTopicInput').value = topic;
-  updateNtfySubscribeLink(topic);
-}
-
-function sanitizeNtfyTopic(val) {
-  if (!val) return '';
-  let topic = String(val).trim();
-  if (topic.includes('ntfy.sh/')) {
-    topic = topic.split('ntfy.sh/').pop();
-  }
-  return topic.replace(/^\/+|\/+$/g, '').replace(/\s+/g, '-');
-}
-
-function updateNtfySubscribeLink(topic) {
-  const clean = sanitizeNtfyTopic(topic);
-  const link = document.getElementById('ntfySubscribeLink');
-  if (link && clean) {
-    link.href = `https://ntfy.sh/${encodeURIComponent(clean)}`;
-  }
-}
-
-async function sendTestPushAlert(isOnboarding = false) {
-  const inputId = isOnboarding ? 'ntfyTopicInput' : 'settingsNtfyTopicInput';
-  const topicInput = document.getElementById(inputId);
-  const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const topic = sanitizeNtfyTopic(rawTopic) || myTopic();
-  if (topicInput) topicInput.value = topic;
-
-  const statusEl = isOnboarding ? document.getElementById('onboardTestStatus') : null;
-  const testBtn = isOnboarding ? document.getElementById('onboardTestBtn') : null;
-
-  if (statusEl) {
-    statusEl.className = 'onboard-test-status';
-    statusEl.innerText = 'Dispatching test alert...';
-  }
-  if (testBtn) testBtn.disabled = true;
-
-  let delivered = false;
-
+async function saveSettings(changes) {
   try {
-    const res = await apiFetch('/api/ntfy/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ntfy_topic: topic })
-    });
-    delivered = res.ok;
+    rememberUser(await postJson('/api/user/settings', changes));
+    return true;
   } catch (e) {
-    console.error(e);
+    showError(`Couldn't save that: ${e.message}`);
+    return false;
   }
+}
 
-  if (testBtn) testBtn.disabled = false;
-
-  if (delivered) {
-    if (statusEl) {
-      statusEl.className = 'onboard-test-status success';
-      statusEl.innerText = '✅ Delivered! Check your ntfy app.';
-    } else {
-      showNotice('Test notification sent. Check your ntfy app.');
-    }
+async function changePublic(toggle) {
+  if (await saveSettings({ is_public: toggle.checked })) {
+    showNotice(toggle.checked ? 'Anyone on Vesper can find you' : 'Only your friends can see your list');
   } else {
-    if (statusEl) {
-      statusEl.className = 'onboard-test-status error';
-      statusEl.innerText = '⚠️ Could not reach ntfy.sh. Check topic.';
-    } else {
-      showError('Test push notification could not be delivered. Please verify topic.');
-    }
+    toggle.checked = !toggle.checked;
   }
+}
+
+async function turnOffNtfy() {
+  if (!(await askToConfirm('Stop sending alerts to the ntfy app? Vesper will only alert devices where you turned notifications on.', 'Turn off ntfy'))) return;
+  if (await saveSettings({ ntfy_topic: '' })) document.getElementById('ntfyRow').hidden = true;
 }
 
 /* ==========================================================================
@@ -546,7 +304,7 @@ function showLandingPage() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-function enterAppDirectly(preferredTab = 'watchlist') {
+function enterAppDirectly(preferredTab = 'home') {
   if (!currentUser) {
     loginWithGoogle();
     return;
@@ -557,6 +315,17 @@ function enterAppDirectly(preferredTab = 'watchlist') {
   if (mainApp) mainApp.style.display = 'block';
   switchTab(preferredTab);
 }
+
+const TABS = {
+  home: ['homeTab', 'tabHome', () => loadHome()],
+  watchlist: ['watchlistTab', 'tabWatchlist', () => showWatchlistView()],
+  search: ['searchTab', 'tabSearch', () => {
+    const results = document.getElementById('searchResults');
+    if (!results.children.length || results.querySelector('.empty-state')) loadDiscoverCategory('trending');
+  }],
+  social: ['socialTab', 'tabSocial', () => loadSocialData()],
+  inbox: ['inboxTab', 'bellBtn', () => openInbox()]
+};
 
 function switchTab(tabName) {
   if (!currentUser) {
@@ -571,32 +340,18 @@ function switchTab(tabName) {
 
   activeTab = tabName;
   document.querySelectorAll('.tab-page').forEach(el => el.classList.remove('active'));
-  document.querySelectorAll('.nav-tab').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.nav-tab, #bellBtn').forEach(el => el.classList.remove('active'));
 
-  if (tabName === 'watchlist') {
-    document.getElementById('watchlistTab').classList.add('active');
-    document.getElementById('tabWatchlist').classList.add('active');
-    renderWatchlist();
-  } else if (tabName === 'search') {
-    document.getElementById('searchTab').classList.add('active');
-    document.getElementById('tabSearch').classList.add('active');
-    const container = document.getElementById('searchResults');
-    if (!container || !container.children.length || container.querySelector('.empty-state')) {
-      loadDiscoverCategory('trending');
-    }
-  } else if (tabName === 'social') {
-    document.getElementById('socialTab').classList.add('active');
-    document.getElementById('tabSocial').classList.add('active');
-    loadSocialData();
-  } else if (tabName === 'recs') {
-    document.getElementById('recsTab').classList.add('active');
-    document.getElementById('tabRecs').classList.add('active');
-    loadRecommendations();
-  }
+  const [page, button, load] = TABS[tabName];
+  document.getElementById(page).classList.add('active');
+  document.getElementById(button).classList.add('active');
+  load();
 
   closeDetailsPage();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
+
+let scrollBeforeDetails = 0;
 
 function closeDetailsPage() {
   document.getElementById('detailsPage').style.display = 'none';
@@ -604,10 +359,27 @@ function closeDetailsPage() {
 }
 
 function openDetailsView() {
+  const page = document.getElementById('detailsPage');
+  if (page.style.display === 'none') {
+    scrollBeforeDetails = window.scrollY;
+    // So the phone's Back button returns to the list instead of leaving the app
+    if (!(history.state && history.state.details)) history.pushState({ details: true }, '');
+  }
   document.querySelector('.main-content-wrapper').style.display = 'none';
-  document.getElementById('detailsPage').style.display = 'block';
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  page.style.display = 'block';
+  window.scrollTo(0, 0);
 }
+
+function leaveDetails() {
+  if (history.state && history.state.details) history.back();
+  else closeDetailsPage();
+}
+
+window.addEventListener('popstate', () => {
+  if (document.getElementById('detailsPage').style.display === 'none') return;
+  closeDetailsPage();
+  window.scrollTo(0, scrollBeforeDetails);
+});
 
 /* ==========================================================================
    Theme Switcher (Dark / Light Mode)
@@ -626,20 +398,8 @@ function toggleTheme() {
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
-  const iconSun = document.getElementById('themeIconSun');
-  const iconMoon = document.getElementById('themeIconMoon');
-  const toggleBtn = document.getElementById('themeToggleBtn');
-  if (iconSun && iconMoon) {
-    if (theme === 'light') {
-      iconSun.style.display = 'block';
-      iconMoon.style.display = 'none';
-      if (toggleBtn) toggleBtn.setAttribute('title', 'Switch to Dark Mode');
-    } else {
-      iconSun.style.display = 'none';
-      iconMoon.style.display = 'block';
-      if (toggleBtn) toggleBtn.setAttribute('title', 'Switch to Light Mode');
-    }
-  }
+  document.querySelector('meta[name=theme-color]').content = theme === 'light' ? '#ffffff' : '#09090b';
+  document.getElementById('themeBtn').textContent = theme === 'light' ? 'Use dark' : 'Use light';
 }
 
 /* ==========================================================================
@@ -655,8 +415,6 @@ async function loadUserReminders() {
     const res = await apiFetch('/api/reminders');
     if (res.ok) {
       userReminders = await res.json();
-      const remCount = document.getElementById('userRemindersCount');
-      if (remCount) remCount.innerText = (userReminders || []).length;
     }
   } catch (e) {
     console.error("Error loading user reminders:", e);
@@ -670,10 +428,6 @@ async function loadUserActivity() {
     const res = await apiFetch('/api/user/activity');
     if (res.ok) {
       userActivityData = await res.json();
-      const rCount = document.getElementById('userRatingsCount');
-      const cCount = document.getElementById('userCommentsCount');
-      if (rCount) rCount.innerText = (userActivityData.ratings || []).length;
-      if (cCount) cCount.innerText = (userActivityData.comments || []).length;
     }
   } catch (e) {
     console.error("Error loading user activity:", e);
@@ -683,32 +437,18 @@ async function loadUserActivity() {
 
 function filterWatchlistView(viewType) {
   currentWatchlistView = viewType;
-  
-  // Update active pill styling
-  ['all', 'movie', 'tv', 'reminders', 'rated', 'commented'].forEach(type => {
-    const pill = document.getElementById(`pill-watch-${type}`);
-    if (pill) {
-      if (type === viewType) pill.classList.add('active');
-      else pill.classList.remove('active');
-    }
+  ['all', 'movie', 'tv', 'activity'].forEach(type => {
+    document.getElementById(`pill-watch-${type}`).classList.toggle('active', type === viewType);
   });
+  showWatchlistView();
+}
 
-  renderUpcoming();
-  const titleEl = document.getElementById('watchlistSectionTitle');
-
-  if (viewType === 'reminders') {
-    if (titleEl) titleEl.innerText = 'Scheduled Watch Reminders';
-    renderUserReminders();
-  } else if (viewType === 'rated') {
-    if (titleEl) titleEl.innerText = 'My Rated Movies & Shows';
-    renderUserRatings();
-  } else if (viewType === 'commented') {
-    if (titleEl) titleEl.innerText = 'My Comments & Discussions';
-    renderUserComments();
-  } else {
-    if (titleEl) titleEl.innerText = 'My Watchlist';
-    renderWatchlist();
-  }
+function showWatchlistView() {
+  const isActivity = currentWatchlistView === 'activity';
+  document.getElementById('watchlistSectionTitle').textContent = isActivity ? 'My activity' : 'My watchlist';
+  document.getElementById('count').hidden = isActivity;
+  if (isActivity) renderActivity();
+  else renderWatchlist();
 }
 
 async function loadWatchlist() {
@@ -716,22 +456,23 @@ async function loadWatchlist() {
     const res = await apiFetch('/api/watchlist');
     if (res.ok) {
       watchlist = await res.json();
+      keepOfflineCopy();
     }
   } catch (e) {
     console.warn("Could not load watchlist from server:", e);
   }
   loadUpcoming();
   await Promise.all([loadUserActivity(), loadUserReminders()]);
-  if (currentWatchlistView === 'reminders') renderUserReminders();
-  else if (currentWatchlistView === 'rated') renderUserRatings();
-  else if (currentWatchlistView === 'commented') renderUserComments();
-  else renderWatchlist();
+  showWatchlistView();
 }
 
 async function loadUpcoming() {
   try {
     const res = await apiFetch('/api/upcoming');
-    if (res.ok) upcomingTitles = await res.json();
+    if (res.ok) {
+      upcomingTitles = await res.json();
+      keepOfflineCopy();
+    }
   } catch (e) {
     console.warn('Could not load upcoming releases:', e);
   }
@@ -740,7 +481,7 @@ async function loadUpcoming() {
 
 function renderUpcoming() {
   const section = document.getElementById('upcomingSection');
-  section.hidden = currentWatchlistView !== 'all' || upcomingTitles.length === 0;
+  section.hidden = upcomingTitles.length === 0;
   document.getElementById('upcomingList').innerHTML = upcomingTitles.map(t => {
     const poster = tmdbImage(t.poster_path, 'w185');
     return `
@@ -790,292 +531,50 @@ function renderWatchlist() {
   });
 }
 
-/* The list redraws its own filter box, so put the cursor back in the new one. */
-function filterActivity(input, render) {
-  const cursor = input.selectionStart;
-  render(input.value);
-  const redrawn = document.querySelector('.activity-search-box input');
-  redrawn.focus();
-  redrawn.setSelectionRange(cursor, cursor);
+/* Reminders, ratings and comments in one list. */
+function renderActivity() {
+  const container = document.getElementById('watchlist');
+  container.classList.add('activity-list-mode');
+  const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const sections = [
+    ['Reminders', userReminders.map(r => ({
+      id: r.tmdb_id, type: r.media_type, title: r.media_title, poster: r.poster_path,
+      main: escapeHtml(when(r.remind_at)), quote: r.note, remove: actionAttrs('deleteUserReminder', r.id), removeLabel: 'Delete reminder'
+    }))],
+    ['Ratings', (userActivityData.ratings || []).map(r => ({
+      id: r.tmdb_id, type: r.type, title: r.title, poster: r.poster_path,
+      main: `${renderStarRating(r.score)} ${escapeHtml(r.score)}/5`, quote: r.review, remove: actionAttrs('deleteUserRating', r.id, r.tmdb_id), removeLabel: 'Delete rating'
+    }))],
+    ['Comments', (userActivityData.comments || []).map(r => ({
+      id: r.tmdb_id, type: r.type, title: r.title, poster: r.poster_path,
+      main: '', quote: r.content, remove: actionAttrs('deleteUserComment', r.id, r.tmdb_id), removeLabel: 'Delete comment'
+    }))]
+  ].filter(([, rows]) => rows.length > 0);
+
+  container.innerHTML = sections.map(([heading, rows]) => `
+    <section class="activity-section">
+      <h3>${heading}</h3>
+      ${rows.map(activityRow).join('')}
+    </section>`).join('') || '<div class="empty-state"><p>Nothing here yet. Open a title to set a reminder, rate it or leave a comment.</p></div>';
 }
 
-function renderUserRatings(searchQuery = '') {
-  const container = document.getElementById('watchlist');
-  if (!container) return;
-  container.classList.add('activity-list-mode');
-  container.innerHTML = '';
-
-  let ratings = userActivityData.ratings || [];
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    ratings = ratings.filter(r => (r.title || '').toLowerCase().includes(q) || (r.review || '').toLowerCase().includes(q));
-  }
-
-  const countBadge = document.getElementById('count');
-  if (countBadge) countBadge.innerText = (userActivityData.ratings || []).length;
-
-  if (ratings.length === 0 && !searchQuery) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="#f59e0b"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
-        <p>You haven't rated any movies or TV shows yet.<br>Click on any title in Discover or Watchlist to leave a rating!</p>
-      </div>
-    `;
-    return;
-  }
-
-  const feedWrapper = document.createElement('div');
-  feedWrapper.className = 'activity-feed-container';
-
-  // Search filter bar
-  const headerRow = document.createElement('div');
-  headerRow.className = 'activity-feed-header';
-  headerRow.innerHTML = `
-    <div style="font-size:0.85rem; color:var(--g-subtext); font-weight:600;">
-      Showing ${ratings.length} rated title${ratings.length !== 1 ? 's' : ''}
-    </div>
-    <div class="activity-search-box">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter reviews by title or keyword..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserRatings)">
-    </div>
-  `;
-  feedWrapper.appendChild(headerRow);
-
-  if (ratings.length === 0 && searchQuery) {
-    feedWrapper.innerHTML += `<div class="empty-state" style="padding:2rem;"><p>No reviews match "${escapeHtml(searchQuery)}".</p></div>`;
-    container.appendChild(feedWrapper);
-    return;
-  }
-
-  ratings.forEach(r => {
-    const row = document.createElement('div');
-    row.className = 'activity-row-item';
-    const posterUrl = tmdbImage(r.poster_path, 'w500');
-    const mediaType = r.type || 'movie';
-    const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    const dateStr = r.updated_at ? r.updated_at.substring(0, 10) : '';
-
-    row.onclick = (e) => {
-      if (!e.target.closest('.activity-row-actions')) openDetailsPage(r.tmdb_id, mediaType);
-    };
-
-    row.innerHTML = `
-      <div class="activity-row-left">
-        ${posterUrl ? `<img src="${posterUrl}" class="activity-poster-thumb" alt="Poster">` : `<div class="activity-poster-thumb" style="display:flex;align-items:center;justify-content:center;color:var(--g-subtext);font-size:0.7rem;">No Img</div>`}
-        <div class="activity-row-info">
-          <div class="activity-row-title-row">
-            <h4 class="activity-row-title">${escapeHtml(r.title || `Media #${r.tmdb_id}`)}</h4>
-            <span class="activity-row-badge">${badgeLabel}</span>
-          </div>
-          <div class="activity-row-content">
-            <span class="activity-row-score">${renderStarRating(r.score)} ${r.score}/5</span>
-            ${r.review ? `<span class="activity-row-snippet">"${escapeHtml(r.review)}"</span>` : ''}
-          </div>
-          <span class="activity-row-date">${dateStr}</span>
-        </div>
-      </div>
-      <div class="activity-row-actions">
-        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', r.tmdb_id, mediaType)}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          Details
-        </button>
-        <button class="activity-icon-btn" ${actionAttrs('deleteUserRating', r.id, r.tmdb_id)} title="Delete Rating">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
-      </div>
-    `;
-    feedWrapper.appendChild(row);
-  });
-
-  container.appendChild(feedWrapper);
-}
-
-function renderUserComments(searchQuery = '') {
-  const container = document.getElementById('watchlist');
-  if (!container) return;
-  container.classList.add('activity-list-mode');
-  container.innerHTML = '';
-
-  let comments = userActivityData.comments || [];
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    comments = comments.filter(c => (c.title || '').toLowerCase().includes(q) || (c.content || '').toLowerCase().includes(q));
-  }
-
-  const countBadge = document.getElementById('count');
-  if (countBadge) countBadge.innerText = (userActivityData.comments || []).length;
-
-  if (comments.length === 0 && !searchQuery) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <p>You haven't posted any comments or replies yet.<br>Join the discussion on any movie or TV show!</p>
-      </div>
-    `;
-    return;
-  }
-
-  const feedWrapper = document.createElement('div');
-  feedWrapper.className = 'activity-feed-container';
-
-  // Search filter bar
-  const headerRow = document.createElement('div');
-  headerRow.className = 'activity-feed-header';
-  headerRow.innerHTML = `
-    <div style="font-size:0.85rem; color:var(--g-subtext); font-weight:600;">
-      Showing ${comments.length} comment${comments.length !== 1 ? 's' : ''}
-    </div>
-    <div class="activity-search-box">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter comments by title or message..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserComments)">
-    </div>
-  `;
-  feedWrapper.appendChild(headerRow);
-
-  if (comments.length === 0 && searchQuery) {
-    feedWrapper.innerHTML += `<div class="empty-state" style="padding:2rem;"><p>No comments match "${escapeHtml(searchQuery)}".</p></div>`;
-    container.appendChild(feedWrapper);
-    return;
-  }
-
-  comments.forEach(c => {
-    const row = document.createElement('div');
-    row.className = 'activity-row-item';
-    const posterUrl = tmdbImage(c.poster_path, 'w500');
-    const mediaType = c.type || 'movie';
-    const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    const dateStr = c.created_at ? c.created_at.substring(0, 16) : '';
-
-    row.onclick = (e) => {
-      if (!e.target.closest('.activity-row-actions')) openDetailsPage(c.tmdb_id, mediaType);
-    };
-
-    row.innerHTML = `
-      <div class="activity-row-left">
-        ${posterUrl ? `<img src="${posterUrl}" class="activity-poster-thumb" alt="Poster">` : `<div class="activity-poster-thumb" style="display:flex;align-items:center;justify-content:center;color:var(--g-subtext);font-size:0.7rem;">No Img</div>`}
-        <div class="activity-row-info">
-          <div class="activity-row-title-row">
-            <h4 class="activity-row-title">${escapeHtml(c.title || `Media #${c.tmdb_id}`)}</h4>
-            <span class="activity-row-badge">${badgeLabel}</span>
-          </div>
-          <div class="activity-row-content">
-            <span style="color:var(--g-text); line-height:1.4;">"${escapeHtml(c.content)}"</span>
-          </div>
-          <span class="activity-row-date">${dateStr}</span>
-        </div>
-      </div>
-      <div class="activity-row-actions">
-        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', c.tmdb_id, mediaType)}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          Discussion
-        </button>
-        <button class="activity-icon-btn" ${actionAttrs('deleteUserComment', c.id, c.tmdb_id)} title="Delete Comment">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
-      </div>
-    `;
-    feedWrapper.appendChild(row);
-  });
-
-  container.appendChild(feedWrapper);
-}
-
-function renderUserReminders(searchQuery = '') {
-  const container = document.getElementById('watchlist');
-  if (!container) return;
-  container.classList.add('activity-list-mode');
-  container.innerHTML = '';
-
-  let reminders = userReminders || [];
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    reminders = reminders.filter(r => (r.media_title || '').toLowerCase().includes(q) || (r.note || '').toLowerCase().includes(q));
-  }
-
-  const countBadge = document.getElementById('count');
-  if (countBadge) countBadge.innerText = (userReminders || []).length;
-
-  if (reminders.length === 0 && !searchQuery) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--g-subtext); margin-bottom:0.75rem;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        <p>You don't have any scheduled watch reminders yet.<br>Open a title and choose Remind me to pick a time.</p>
-      </div>
-    `;
-    return;
-  }
-
-  const feedWrapper = document.createElement('div');
-  feedWrapper.className = 'activity-feed-container';
-
-  // Search filter bar
-  const headerRow = document.createElement('div');
-  headerRow.className = 'activity-feed-header';
-  headerRow.innerHTML = `
-    <div style="font-size:0.85rem; color:var(--g-subtext); font-weight:600;">
-      Showing ${reminders.length} scheduled reminder${reminders.length !== 1 ? 's' : ''}
-    </div>
-    <div class="activity-search-box">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter reminders by title or note..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserReminders)">
-    </div>
-  `;
-  feedWrapper.appendChild(headerRow);
-
-  if (reminders.length === 0 && searchQuery) {
-    feedWrapper.innerHTML += `<div class="empty-state" style="padding:2rem;"><p>No reminders match "${escapeHtml(searchQuery)}".</p></div>`;
-    container.appendChild(feedWrapper);
-    return;
-  }
-
-  reminders.forEach(r => {
-    const row = document.createElement('div');
-    row.className = 'activity-row-item';
-    const posterUrl = tmdbImage(r.poster_path, 'w500');
-    const mediaType = r.media_type || 'movie';
-    const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    
-    // Format remind_at date nicely
-    let formattedTime = r.remind_at || '';
-    try {
-      const d = new Date(r.remind_at);
-      if (!isNaN(d.getTime())) {
-        formattedTime = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ' at ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      }
-    } catch (e) {}
-
-    row.onclick = (e) => {
-      if (!e.target.closest('.activity-row-actions')) openDetailsPage(r.tmdb_id, mediaType);
-    };
-
-    row.innerHTML = `
-      <div class="activity-row-left">
-        ${posterUrl ? `<img src="${posterUrl}" class="activity-poster-thumb" alt="Poster">` : `<div class="activity-poster-thumb" style="display:flex;align-items:center;justify-content:center;color:var(--g-subtext);font-size:0.7rem;">No Img</div>`}
-        <div class="activity-row-info">
-          <div class="activity-row-title-row">
-            <h4 class="activity-row-title">${escapeHtml(r.media_title || `Media #${r.tmdb_id}`)}</h4>
-            <span class="activity-row-badge">${badgeLabel}</span>
-          </div>
-          <div class="activity-row-content">
-            <span class="reminder-scheduled-badge">⏰ ${escapeHtml(formattedTime)}</span>
-            ${r.note ? `<span class="activity-row-snippet">"${escapeHtml(r.note)}"</span>` : ''}
-          </div>
-        </div>
-      </div>
-      <div class="activity-row-actions">
-        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', r.tmdb_id, mediaType)}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          Details
-        </button>
-        <button class="activity-icon-btn" ${actionAttrs('deleteUserReminder', r.id)} title="Delete Reminder">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
-      </div>
-    `;
-    feedWrapper.appendChild(row);
-  });
-
-  container.appendChild(feedWrapper);
+function activityRow(row) {
+  const poster = tmdbImage(row.poster, 'w185');
+  const title = escapeHtml(row.title || 'Untitled');
+  return `
+    <div class="activity-row">
+      <button type="button" class="activity-open" ${actionAttrs('openDetailsPage', row.id, row.type || 'movie')}>
+        ${poster ? `<img src="${poster}" alt="" loading="lazy">` : '<span class="activity-no-poster"></span>'}
+        <span>
+          <span class="activity-title">${title}</span>
+          ${row.main ? `<span class="activity-main">${row.main}</span>` : ''}
+          ${row.quote ? `<span class="activity-quote">${escapeHtml(row.quote)}</span>` : ''}
+        </span>
+      </button>
+      <button type="button" class="activity-icon-btn" ${row.remove} aria-label="${row.removeLabel} for ${title}" title="${row.removeLabel}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      </button>
+    </div>`;
 }
 
 function isSaved(id) {
@@ -1084,7 +583,8 @@ function isSaved(id) {
 
 /* Redraw whatever shows saved titles after the list changes. */
 function watchlistChanged() {
-  if (['all', 'movie', 'tv'].includes(currentWatchlistView)) renderWatchlist();
+  keepOfflineCopy();
+  if (currentWatchlistView !== 'activity') renderWatchlist();
   updateSaveButtons();
 }
 
@@ -1367,7 +867,7 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
     pageContent.innerHTML = `
       <div class="empty-state" style="padding:2rem;">
         <p style="color:var(--g-red);">Error loading media details. (${escapeHtml(err.message)})</p>
-        <button class="g-btn g-btn-secondary" ${actionAttrs('closeDetailsPage')} style="margin-top:1rem;">Back to Dashboard</button>
+        <button class="g-btn g-btn-secondary" ${actionAttrs('leaveDetails')} style="margin-top:1rem;">Back</button>
       </div>
     `;
   }
@@ -1839,7 +1339,8 @@ async function saveCommentFromModal() {
         tmdb_id: currentCommentTmdbId,
         content: content,
         parent_id: currentReplyParentId,
-        media_title: currentMediaTitle
+        media_title: currentMediaTitle,
+        media_type: currentDetailsContext && currentDetailsContext.mediaType
       })
     });
     if (res.ok) {
@@ -2007,7 +1508,7 @@ async function saveReminderFromModal() {
       closeReminderModal();
       showNotice(wasEditing ? 'Reminder changed' : 'Reminder set');
       await loadUserReminders();
-      if (currentWatchlistView === 'reminders') renderUserReminders();
+      if (currentWatchlistView === 'activity') renderActivity();
       if (currentDetailsContext && currentDetailsContext.id === currentReminderTmdbId) {
         openDetailsPage(currentDetailsContext.id, currentDetailsContext.mediaType, currentDetailsContext.details);
       }
@@ -2032,7 +1533,7 @@ async function deleteUserReminder(reminderId, reloadDetailsTmdbId = null, mediaT
     });
     if (res.ok) {
       await loadUserReminders();
-      if (currentWatchlistView === 'reminders') renderUserReminders();
+      if (currentWatchlistView === 'activity') renderActivity();
       if (reloadDetailsTmdbId && currentDetailsContext && currentDetailsContext.id === reloadDetailsTmdbId) {
         openDetailsPage(reloadDetailsTmdbId, mediaType, currentDetailsContext.details);
       }
@@ -2074,7 +1575,8 @@ async function submitInlineReply(parentId, tmdbId, targetUserId) {
         content: content,
         parent_id: parentId,
         target_user_id: targetUserId,
-        media_title: currentMediaTitle || 'Media'
+        media_title: currentMediaTitle || 'Media',
+        media_type: currentDetailsContext && currentDetailsContext.mediaType
       })
     });
     if (res.ok) {
@@ -2285,7 +1787,7 @@ async function deleteUserRating(ratingId, tmdbId) {
     if (res.ok) {
       loadCommentsAndRatings(tmdbId);
       await loadUserActivity();
-      if (currentWatchlistView === 'rated') renderUserRatings();
+      if (currentWatchlistView === 'activity') renderActivity();
     } else {
       const data = await res.json();
       showError('Failed to delete rating: ' + (data.error || 'Server error'));
@@ -2308,7 +1810,7 @@ async function deleteUserComment(commentId, tmdbId) {
     if (res.ok) {
       loadCommentsAndRatings(tmdbId);
       await loadUserActivity();
-      if (currentWatchlistView === 'commented') renderUserComments();
+      if (currentWatchlistView === 'activity') renderActivity();
     } else {
       const data = await res.json();
       showError('Failed to delete comment: ' + (data.error || 'Server error'));
@@ -2333,7 +1835,7 @@ async function searchPublicUsers() {
   const query = queryInput ? queryInput.value.trim() : '';
 
   const resultsDiv = document.getElementById('userSearchResults');
-  resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Searching public profiles...</p>`;
+  resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Searching...</p>`;
 
   try {
     const res = await apiFetch(`/api/users/search?query=${encodeURIComponent(query)}`);
@@ -2343,7 +1845,7 @@ async function searchPublicUsers() {
     const availableUsers = users.filter(u => !userConnections.some(c => c.uid === u.uid));
 
     if (availableUsers.length === 0) {
-      resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">No other public users found.</p>`;
+      resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Nobody else found.</p>`;
       return;
     }
 
@@ -2355,8 +1857,8 @@ async function searchPublicUsers() {
             <span class="user-card-name" title="${escapeHtml(u.display_name)}">${escapeHtml(u.display_name)}</span>
           </div>
           <div class="user-card-actions">
-            <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', u.uid, u.display_name)}>View Watchlist</button>
-            <button class="g-btn" ${actionAttrs('connectUser', u.uid)}>Connect</button>
+            <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', u.uid, u.display_name)}>See list</button>
+            <button class="g-btn" ${actionAttrs('connectUser', u.uid)}>Add friend</button>
           </div>
         </div>
       `;
@@ -2377,7 +1879,7 @@ async function loadFriendsList() {
     if (badge) badge.innerText = userConnections.length;
 
     if (userConnections.length === 0) {
-      listDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">No connections yet. Search users above to connect!</p>`;
+      listDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">No friends yet. Find someone below and add them.</p>`;
       return;
     }
 
@@ -2388,8 +1890,8 @@ async function loadFriendsList() {
           <span class="user-card-name" title="${escapeHtml(f.display_name)}">${escapeHtml(f.display_name)}</span>
         </div>
         <div class="user-card-actions">
-          <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', f.uid, f.display_name)}>View Watchlist</button>
-          <button class="g-btn g-btn-danger" ${actionAttrs('disconnectUser', f.uid)}>Disconnect</button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', f.uid, f.display_name)}>See list</button>
+          <button class="g-btn g-btn-danger" ${actionAttrs('disconnectUser', f.uid)}>Remove</button>
         </div>
       </div>
     `).join('');
@@ -2438,12 +1940,17 @@ async function disconnectUser(targetUid) {
   }
 }
 
+async function openFriend(uid, name) {
+  switchTab('social');
+  await viewFriendWishlist(uid, name);
+}
+
 async function viewFriendWishlist(uid, name) {
   currentSelectedFriend = uid;
   const titleEl = document.getElementById('friendWatchlistTitle');
   const gridEl = document.getElementById('friendWatchlistGrid');
 
-  if (titleEl) titleEl.innerText = `${name}'s Watchlist`;
+  if (titleEl) titleEl.innerText = `${name}'s watchlist`;
   if (gridEl) gridEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Loading watchlist...</p></div>`;
 
   try {
@@ -2469,36 +1976,74 @@ async function viewFriendWishlist(uid, name) {
 }
 
 /* ==========================================================================
-   Recommendations Logic
+   Home
    ========================================================================== */
-async function loadRecommendations() {
-  const container = document.getElementById('recsResults');
-  if (!container) return;
+function loadHome() {
+  renderUpcoming();
+  document.getElementById('homeStart').hidden = watchlist.length > 0;
+  loadFeed();
+  loadSuggestions();
+}
 
-  if (watchlist.length === 0) {
-    container.innerHTML = `<div class="empty-state"><p>Save a few titles you like and suggestions will show up here.</p></div>`;
-    return;
-  }
-
-  container.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Finding suggestions...</p></div>`;
+async function loadFeed() {
+  const list = document.getElementById('feedList');
+  const message = (text, action = '') => { list.innerHTML = `<div class="feed-empty"><p>${text}</p>${action}</div>`; };
   try {
-    const res = await apiFetch('/api/for-you');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const suggestions = await res.json();
-    if (suggestions.length === 0) {
-      container.innerHTML = `<div class="empty-state"><p>No suggestions yet. Save a few more titles you like.</p></div>`;
-      return;
+    const [feedRes, friendsRes] = await Promise.all([apiFetch('/api/feed'), apiFetch('/api/connections')]);
+    if (!feedRes.ok || !friendsRes.ok) throw new Error(`HTTP ${feedRes.status}`);
+    const entries = await feedRes.json();
+    if (entries.length) {
+      list.innerHTML = entries.map(feedEntry).join('');
+    } else if ((await friendsRes.json()).length) {
+      message('Nothing from your friends yet.');
+    } else {
+      message("Add a friend to see what they're saving and watching.", '<button type="button" class="g-btn" onclick="switchTab(\'social\')">Find friends</button>');
     }
-    container.replaceChildren(...suggestions.map(item => createMediaCard(item)));
+  } catch (e) {
+    console.error('Error loading the feed:', e);
+    message("Couldn't load this. Check your connection and try again.", '<button type="button" class="g-btn g-btn-secondary" onclick="loadFeed()">Try again</button>');
+  }
+}
+
+function feedEntry(entry) {
+  const { user, titles } = entry;
+  const name = escapeHtml(user.display_name || 'Someone');
+  const shown = titles.slice(0, 4);
+  return `
+    <article class="feed-entry">
+      <button type="button" class="feed-person" ${actionAttrs('openFriend', user.uid, user.display_name || 'Someone')}>
+        <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
+        <span><strong>${name}</strong> ${escapeHtml(feedLine(entry))}<span class="feed-time">${timeAgo(entry.at)}</span></span>
+      </button>
+      ${entry.score ? `<p class="feed-stars">${renderStarRating(entry.score)} ${escapeHtml(entry.score)}/5</p>` : ''}
+      ${entry.text ? `<p class="feed-text">${escapeHtml(entry.text)}</p>` : ''}
+      <div class="feed-titles">
+        ${shown.map(t => {
+          const poster = tmdbImage(t.poster_path, 'w185');
+          return `<button type="button" ${actionAttrs('openDetailsPage', t.tmdb_id, t.type || 'movie')} aria-label="${escapeHtml(t.title)}">${poster ? `<img src="${poster}" alt="" loading="lazy">` : escapeHtml(t.title)}</button>`;
+        }).join('')}
+        ${titles.length > shown.length ? `<button type="button" class="feed-more" ${actionAttrs('openFriend', user.uid, user.display_name || 'Someone')}>+${titles.length - shown.length} more</button>` : ''}
+      </div>
+    </article>`;
+}
+
+async function loadSuggestions() {
+  const section = document.getElementById('suggestionsSection');
+  try {
+    const res = watchlist.length ? await apiFetch('/api/for-you') : null;
+    if (res && !res.ok) throw new Error(`HTTP ${res.status}`);
+    const suggestions = res ? await res.json() : [];
+    section.hidden = suggestions.length === 0;
+    document.getElementById('suggestionsRow').replaceChildren(...suggestions.map(item => createMediaCard(item)));
   } catch (e) {
     console.error('Error loading suggestions:', e);
-    container.innerHTML = `<div class="empty-state"><p>Couldn't load suggestions. Check your connection, then open this tab again.</p></div>`;
+    section.hidden = true;
   }
 }
 
 /* Buttons built with actionAttrs(). Only functions listed here can be called. */
 const ACTIONS = {
-  openDetailsPage, closeDetailsPage, viewFriendWishlist, connectUser, disconnectUser,
+  openPlace, openDetailsPage, leaveDetails, openFriend, viewFriendWishlist, connectUser, disconnectUser,
   openRatingModal, deleteUserRating, openCommentModal, deleteUserComment,
   toggleInlineReplyBox, submitInlineReply,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect
