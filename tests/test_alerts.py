@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+import unittest
 from unittest import mock
 
 from tests.helpers import DbTestCase, db
@@ -65,6 +66,7 @@ class ReminderTimeTest(DbTestCase):
         self.add((now + timedelta(minutes=5)).astimezone(ahead).isoformat())
         self.assertEqual([r["id"] for r in db.get_due_reminders()], [1])
 
+    @unittest.skipIf(db.get_db_url(), "SQLite stores these as text")
     def test_older_rows_without_seconds_are_still_due(self):
         conn = db.get_connection()
         conn.execute("INSERT INTO custom_reminders (user_id, tmdb_id, media_title, remind_at) VALUES ('u', 1, 'Old', ?)",

@@ -27,18 +27,15 @@ try {
   console.warn("Could not parse cached user:", e);
 }
 
-window.onload = async () => {
+window.onload = () => {
   initTheme();
   initBottomSheetTouchGestures();
+  // A cached profile only decides what to show while Firebase confirms the
+  // sign-in; nothing private loads until it does.
+  updateAuthUI(Boolean(currentUser));
   if (currentUser) {
-    updateAuthUI(true);
-    const landing = document.getElementById('landingPage');
-    const mainApp = document.getElementById('mainAppView');
-    if (landing) landing.style.display = 'none';
-    if (mainApp) mainApp.style.display = 'block';
-    await loadWatchlist();
+    document.getElementById('landingPage').style.display = 'none';
   } else {
-    updateAuthUI(false);
     showLandingPage();
   }
   initFirebase();
@@ -48,66 +45,59 @@ window.onload = async () => {
    Firebase Authentication & User Management
    ========================================================================== */
 function initFirebase() {
-  try {
-    if (!firebase.apps.length) {
-      const savedConfig = localStorage.getItem('firebase_custom_config');
-      const config = savedConfig ? JSON.parse(savedConfig) : defaultFirebaseConfig;
-      firebase.initializeApp(config);
-    }
-    firebaseInitialized = true;
-
-    if (firebase.auth) {
-      firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
-    }
-
-    firebase.auth().onAuthStateChanged(async (user) => {
-      if (user) {
-        // User is signed in
-        const userSyncData = {
-          uid: user.uid,
-          email: user.email,
-          display_name: user.displayName || user.email.split('@')[0],
-          photo_url: user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`
-        };
-
-        try {
-          const res = await fetch('/api/user/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(userSyncData)
-          });
-          if (res.ok) {
-            currentUser = await res.json();
-            localStorage.setItem('vesper_current_user', JSON.stringify(currentUser));
-            updateAuthUI(true);
-
-            // Check if onboarding is needed
-            if (!currentUser.onboarded) {
-              openNtfyModal(false);
-            }
-          }
-        } catch (e) {
-          console.error("Failed to sync user with backend:", e);
-        }
-
-        await loadWatchlist();
-        const landing = document.getElementById('landingPage');
-        if (landing && landing.style.display !== 'none') {
-          enterAppDirectly(activeTab || 'watchlist');
-        }
-
-      } else {
-        // Guest mode / signed out
-        if (!localStorage.getItem('vesper_current_user')) {
-          currentUser = null;
-          updateAuthUI(false);
-          showLandingPage();
-        }
-      }
-    });
-  } catch (e) {
-    console.warn("Firebase Auth not initialized or using fallback mode:", e);
+  if (typeof firebase === 'undefined') {
+    console.warn('Firebase could not be loaded.');
+    endSession();
+    return;
   }
+  if (!firebase.apps.length) firebase.initializeApp(defaultFirebaseConfig);
+  firebaseInitialized = true;
+  firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+  setTokenProvider(async (forceRefresh) => {
+    const user = firebase.auth().currentUser;
+    return user ? user.getIdToken(forceRefresh) : null;
+  });
+  firebase.auth().onAuthStateChanged((user) => (user ? startSession() : endSession()));
+}
+
+function rememberUser(user) {
+  currentUser = user;
+  localStorage.setItem('vesper_current_user', JSON.stringify(user));
+}
+
+async function startSession() {
+  try {
+    const res = await apiFetch('/api/user/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    rememberUser(await res.json());
+  } catch (e) {
+    console.error('Failed to load account:', e);
+    endSession();
+    alert("You're signed in, but Vesper couldn't load your account. Please try again.");
+    return;
+  }
+  updateAuthUI(true);
+  await loadWatchlist();
+  enterAppDirectly(activeTab || 'watchlist');
+  if (!currentUser.onboarded) openNtfyModal(false);
+}
+
+function endSession() {
+  currentUser = null;
+  watchlist = [];
+  userReminders = [];
+  userActivityData = { ratings: [], comments: [] };
+  localStorage.removeItem('vesper_current_user');
+  updateAuthUI(false);
+  showLandingPage();
+}
+
+function defaultAvatar(seed) {
+  return `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
 }
 
 function updateAuthUI(isLoggedIn) {
@@ -158,21 +148,7 @@ function updateAuthUI(isLoggedIn) {
 
 async function loginWithGoogle() {
   if (!firebaseInitialized) {
-    const demoEmail = prompt("Enter an email address to log in as a demo user:");
-    if (!demoEmail) return;
-    const uid = 'user_' + Math.abs(hashCode(demoEmail));
-    const res = await fetch('/api/user/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uid, email: demoEmail, display_name: demoEmail.split('@')[0], photo_url: `https://api.dicebear.com/7.x/avataaars/svg?seed=${uid}` })
-    });
-    if (res.ok) {
-      currentUser = await res.json();
-      updateAuthUI(true);
-      if (!currentUser.onboarded) openNtfyModal(false);
-      await loadWatchlist();
-      enterAppDirectly();
-    }
+    alert("Sign-in isn't available right now. Check your connection and reload the page.");
     return;
   }
 
@@ -191,25 +167,11 @@ async function loginWithGoogle() {
 
 async function logoutFirebase() {
   try {
-    if (firebaseInitialized && firebase.auth) {
-      await firebase.auth().signOut();
-    }
+    if (firebaseInitialized) await firebase.auth().signOut();
   } catch (e) {
     console.warn(e);
   }
-  currentUser = null;
-  localStorage.removeItem('vesper_current_user');
-  updateAuthUI(false);
-  showLandingPage();
-}
-
-function hashCode(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return hash;
+  endSession();
 }
 
 /* ==========================================================================
@@ -236,14 +198,7 @@ function openNtfyModal(isEdit = false) {
   const settingsFooterNav = document.getElementById('settingsFooterNav');
   const modalTitle = document.getElementById('ntfyModalTitle');
 
-  // Common user defaults
-  let defaultTopic = currentUser ? (currentUser.ntfy_topic || `vesper-${currentUser.uid.substring(0,8)}`) : 'vesper-cinema-updates';
-  if (defaultTopic.startsWith('mediatracker-')) {
-    defaultTopic = defaultTopic.replace('mediatracker-', 'vesper-');
-    if (currentUser) currentUser.ntfy_topic = defaultTopic;
-  }
-
-  const cleanTopic = sanitizeNtfyTopic(defaultTopic);
+  const cleanTopic = sanitizeNtfyTopic(currentUser ? currentUser.ntfy_topic : '');
   const avatarUrl = currentUser ? (currentUser.photo_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(currentUser.uid || 'user')}`) : 'https://api.dicebear.com/7.x/avataaars/svg?seed=user';
   const firstName = currentUser && currentUser.display_name ? currentUser.display_name.trim().split(' ')[0] : 'there';
 
@@ -304,6 +259,7 @@ function openNtfyModal(isEdit = false) {
       };
     }
     updateNtfySubscribeLink(cleanTopic);
+    document.getElementById('topicPrivacyNotice').style.display = hasGuessableTopic() ? 'block' : 'none';
   }
 
   if (modal) modal.style.display = 'flex';
@@ -350,18 +306,22 @@ function goToOnboardingStep(stepNum) {
   if (stepNum === 2) {
     const topicInput = document.getElementById('ntfyTopicInput');
     const topic = sanitizeNtfyTopic(topicInput ? topicInput.value : '');
-    updateNtfyQRCode(topic || (currentUser ? `vesper-${currentUser.uid.substring(0,8)}` : 'vesper'));
+    updateNtfyQRCode(topic || myTopic());
   }
 }
 
 function updateNtfyQRCode(topic) {
-  const clean = sanitizeNtfyTopic(topic) || 'vesper';
-  const qrImg = document.getElementById('onboardQrImage');
+  const clean = sanitizeNtfyTopic(topic);
+  const qrBox = document.getElementById('onboardQrImage');
   const subscribeBtn = document.getElementById('onboardSubscribeBtn');
   const ntfyUrl = `https://ntfy.sh/${encodeURIComponent(clean)}`;
 
-  if (qrImg) {
-    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(ntfyUrl)}&margin=6`;
+  // Drawn here rather than by a web service, so the topic stays private
+  if (qrBox) {
+    const qr = qrcode(0, 'M');
+    qr.addData(ntfyUrl);
+    qr.make();
+    qrBox.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
   }
   if (subscribeBtn) {
     subscribeBtn.href = ntfyUrl;
@@ -370,7 +330,7 @@ function updateNtfyQRCode(topic) {
 
 function copyNtfyLink() {
   const topicInput = document.getElementById('ntfyTopicInput');
-  const topic = sanitizeNtfyTopic(topicInput ? topicInput.value : '') || (currentUser ? `vesper-${currentUser.uid.substring(0,8)}` : 'vesper');
+  const topic = sanitizeNtfyTopic(topicInput ? topicInput.value : '') || myTopic();
   const url = `https://ntfy.sh/${topic}`;
 
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -398,17 +358,15 @@ function showCopyLinkFeedback() {
 async function skipOnboarding() {
   if (currentUser) {
     try {
-      const res = await fetch('/api/user/settings', {
+      const res = await apiFetch('/api/user/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          uid: currentUser.uid,
           onboarded: true
         })
       });
       if (res.ok) {
-        currentUser = await res.json();
-        localStorage.setItem('vesper_current_user', JSON.stringify(currentUser));
+        rememberUser(await res.json());
       }
     } catch (e) {
       console.warn("Could not save skip state:", e);
@@ -423,24 +381,22 @@ async function finishOnboarding(preferredTab = 'watchlist') {
   const publicToggle = document.getElementById('onboardPublicToggle');
 
   const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || (currentUser ? `vesper-${currentUser.uid.substring(0,8)}` : 'vesper-cinema-updates');
+  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || myTopic();
   const is_public = publicToggle ? publicToggle.checked : true;
 
   if (currentUser) {
     try {
-      const res = await fetch('/api/user/settings', {
+      const res = await apiFetch('/api/user/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          uid: currentUser.uid,
           ntfy_topic: ntfy_topic,
           is_public: is_public,
           onboarded: true
         })
       });
       if (res.ok) {
-        currentUser = await res.json();
-        localStorage.setItem('vesper_current_user', JSON.stringify(currentUser));
+        rememberUser(await res.json());
       }
     } catch (e) {
       console.error("Error saving onboarding settings:", e);
@@ -455,25 +411,27 @@ async function saveNtfySettings() {
   const publicToggle = document.getElementById('publicProfileToggle');
 
   const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || (currentUser ? `vesper-${currentUser.uid.substring(0,8)}` : 'vesper-cinema-updates');
+  const ntfy_topic = sanitizeNtfyTopic(rawTopic) || myTopic();
   const is_public = publicToggle ? publicToggle.checked : true;
 
   if (currentUser) {
     try {
-      const res = await fetch('/api/user/settings', {
+      const res = await apiFetch('/api/user/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          uid: currentUser.uid,
           ntfy_topic: ntfy_topic,
           is_public: is_public,
           onboarded: true
         })
       });
       if (res.ok) {
-        currentUser = await res.json();
-        localStorage.setItem('vesper_current_user', JSON.stringify(currentUser));
+        rememberUser(await res.json());
         alert('Settings saved successfully!');
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert('Failed to save settings: ' + (data.error || 'Server error'));
+        return;
       }
     } catch (e) {
       console.error(e);
@@ -481,6 +439,21 @@ async function saveNtfySettings() {
     }
   }
   closeNtfyModal();
+}
+
+function myTopic() {
+  return (currentUser && currentUser.ntfy_topic) || '';
+}
+
+/* Older accounts got a topic made from their user ID, which others can guess. */
+function hasGuessableTopic() {
+  return Boolean(currentUser) && myTopic() === `vesper-${currentUser.uid.substring(0, 8)}`;
+}
+
+function generatePrivateTopic() {
+  const topic = randomTopic();
+  document.getElementById('settingsNtfyTopicInput').value = topic;
+  updateNtfySubscribeLink(topic);
 }
 
 function sanitizeNtfyTopic(val) {
@@ -504,7 +477,7 @@ async function sendTestPushAlert(isOnboarding = false) {
   const inputId = isOnboarding ? 'ntfyTopicInput' : 'settingsNtfyTopicInput';
   const topicInput = document.getElementById(inputId);
   const rawTopic = topicInput ? topicInput.value.trim() : '';
-  const topic = sanitizeNtfyTopic(rawTopic) || (currentUser ? `vesper-${currentUser.uid.substring(0,8)}` : 'vesper-cinema-updates');
+  const topic = sanitizeNtfyTopic(rawTopic) || myTopic();
   if (topicInput) topicInput.value = topic;
 
   const statusEl = isOnboarding ? document.getElementById('onboardTestStatus') : null;
@@ -518,38 +491,15 @@ async function sendTestPushAlert(isOnboarding = false) {
 
   let delivered = false;
 
-  // 1. Direct browser fetch to ntfy.sh
   try {
-    const directRes = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    const res = await apiFetch('/api/ntfy/test', {
       method: 'POST',
-      headers: {
-        'Title': 'VESPER Alert Test',
-        'Priority': 'urgent',
-        'Tags': 'tada,clapper'
-      },
-      body: 'Your ntfy push notification setup is working successfully! 🎉'
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ntfy_topic: topic })
     });
-    if (directRes.ok) {
-      delivered = true;
-    }
-  } catch (directErr) {
-    console.warn('[NTFY] Direct browser dispatch failed, trying backend proxy...', directErr);
-  }
-
-  // 2. Fallback to server proxy
-  if (!delivered) {
-    try {
-      const res = await fetch('/api/ntfy/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ntfy_topic: topic })
-      });
-      if (res.ok) {
-        delivered = true;
-      }
-    } catch (e) {
-      console.error(e);
-    }
+    delivered = res.ok;
+  } catch (e) {
+    console.error(e);
   }
 
   if (testBtn) testBtn.disabled = false;
@@ -698,7 +648,7 @@ let userReminders = [];
 async function loadUserReminders() {
   if (!currentUser) return [];
   try {
-    const res = await fetch(`/api/reminders?user_id=${encodeURIComponent(currentUser.uid)}`);
+    const res = await apiFetch('/api/reminders');
     if (res.ok) {
       userReminders = await res.json();
       const remCount = document.getElementById('userRemindersCount');
@@ -713,7 +663,7 @@ async function loadUserReminders() {
 async function loadUserActivity() {
   if (!currentUser) return { ratings: [], comments: [] };
   try {
-    const res = await fetch(`/api/user/activity?user_id=${encodeURIComponent(currentUser.uid)}`);
+    const res = await apiFetch('/api/user/activity');
     if (res.ok) {
       userActivityData = await res.json();
       const rCount = document.getElementById('userRatingsCount');
@@ -740,31 +690,25 @@ function filterWatchlistView(viewType) {
   });
 
   const titleEl = document.getElementById('watchlistSectionTitle');
-  const saveBtn = document.getElementById('saveBtn');
 
   if (viewType === 'reminders') {
     if (titleEl) titleEl.innerText = 'Scheduled Watch Reminders';
-    if (saveBtn) saveBtn.style.display = 'none';
     renderUserReminders();
   } else if (viewType === 'rated') {
     if (titleEl) titleEl.innerText = 'My Rated Movies & Shows';
-    if (saveBtn) saveBtn.style.display = 'none';
     renderUserRatings();
   } else if (viewType === 'commented') {
     if (titleEl) titleEl.innerText = 'My Comments & Discussions';
-    if (saveBtn) saveBtn.style.display = 'none';
     renderUserComments();
   } else {
     if (titleEl) titleEl.innerText = 'My Watchlist';
-    if (saveBtn) saveBtn.style.display = 'inline-flex';
     renderWatchlist();
   }
 }
 
 async function loadWatchlist() {
-  const userId = currentUser ? currentUser.uid : 'default_user';
-  try {
-    const res = await fetch(`/api/watchlist?user_id=${encodeURIComponent(userId)}`);
+    try {
+    const res = await apiFetch('/api/watchlist');
     if (res.ok) {
       watchlist = await res.json();
     }
@@ -861,13 +805,15 @@ function renderUserRatings(searchQuery = '') {
   ratings.forEach(r => {
     const row = document.createElement('div');
     row.className = 'activity-row-item';
-    const posterUrl = r.poster_path ? (r.poster_path.startsWith('http') ? r.poster_path : `https://image.tmdb.org/t/p/w500${r.poster_path}`) : null;
+    const posterUrl = tmdbImage(r.poster_path, 'w500');
     const mediaType = r.type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
     const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${r.tmdb_id}` : `https://hydrahd.com/watch/${r.tmdb_id}`;
     const dateStr = r.updated_at ? r.updated_at.substring(0, 10) : '';
 
-    row.onclick = () => openDetailsPage(r.tmdb_id, mediaType);
+    row.onclick = (e) => {
+      if (!e.target.closest('.activity-row-actions')) openDetailsPage(r.tmdb_id, mediaType);
+    };
 
     row.innerHTML = `
       <div class="activity-row-left">
@@ -884,8 +830,8 @@ function renderUserRatings(searchQuery = '') {
           <span class="activity-row-date">${dateStr}</span>
         </div>
       </div>
-      <div class="activity-row-actions" onclick="event.stopPropagation()">
-        <button class="activity-pill-btn" onclick="openDetailsPage(${r.tmdb_id}, '${mediaType}')">
+      <div class="activity-row-actions">
+        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', r.tmdb_id, mediaType)}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           Details
         </button>
@@ -893,7 +839,7 @@ function renderUserRatings(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           Stream
         </a>
-        <button class="activity-icon-btn" onclick="deleteUserRating(${r.id}, ${r.tmdb_id})" title="Delete Rating">
+        <button class="activity-icon-btn" ${actionAttrs('deleteUserRating', r.id, r.tmdb_id)} title="Delete Rating">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
@@ -955,13 +901,15 @@ function renderUserComments(searchQuery = '') {
   comments.forEach(c => {
     const row = document.createElement('div');
     row.className = 'activity-row-item';
-    const posterUrl = c.poster_path ? (c.poster_path.startsWith('http') ? c.poster_path : `https://image.tmdb.org/t/p/w500${c.poster_path}`) : null;
+    const posterUrl = tmdbImage(c.poster_path, 'w500');
     const mediaType = c.type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
     const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${c.tmdb_id}` : `https://hydrahd.com/watch/${c.tmdb_id}`;
     const dateStr = c.created_at ? c.created_at.substring(0, 16) : '';
 
-    row.onclick = () => openDetailsPage(c.tmdb_id, mediaType);
+    row.onclick = (e) => {
+      if (!e.target.closest('.activity-row-actions')) openDetailsPage(c.tmdb_id, mediaType);
+    };
 
     row.innerHTML = `
       <div class="activity-row-left">
@@ -977,8 +925,8 @@ function renderUserComments(searchQuery = '') {
           <span class="activity-row-date">${dateStr}</span>
         </div>
       </div>
-      <div class="activity-row-actions" onclick="event.stopPropagation()">
-        <button class="activity-pill-btn" onclick="openDetailsPage(${c.tmdb_id}, '${mediaType}')">
+      <div class="activity-row-actions">
+        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', c.tmdb_id, mediaType)}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           Discussion
         </button>
@@ -986,7 +934,7 @@ function renderUserComments(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           Stream
         </a>
-        <button class="activity-icon-btn" onclick="deleteUserComment(${c.id}, ${c.tmdb_id})" title="Delete Comment">
+        <button class="activity-icon-btn" ${actionAttrs('deleteUserComment', c.id, c.tmdb_id)} title="Delete Comment">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
@@ -1048,7 +996,7 @@ function renderUserReminders(searchQuery = '') {
   reminders.forEach(r => {
     const row = document.createElement('div');
     row.className = 'activity-row-item';
-    const posterUrl = r.poster_path ? (r.poster_path.startsWith('http') ? r.poster_path : `https://image.tmdb.org/t/p/w500${r.poster_path}`) : null;
+    const posterUrl = tmdbImage(r.poster_path, 'w500');
     const mediaType = r.media_type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
     const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${r.tmdb_id}` : `https://hydrahd.com/watch/${r.tmdb_id}`;
@@ -1062,7 +1010,9 @@ function renderUserReminders(searchQuery = '') {
       }
     } catch (e) {}
 
-    row.onclick = () => openDetailsPage(r.tmdb_id, mediaType);
+    row.onclick = (e) => {
+      if (!e.target.closest('.activity-row-actions')) openDetailsPage(r.tmdb_id, mediaType);
+    };
 
     row.innerHTML = `
       <div class="activity-row-left">
@@ -1078,8 +1028,8 @@ function renderUserReminders(searchQuery = '') {
           </div>
         </div>
       </div>
-      <div class="activity-row-actions" onclick="event.stopPropagation()">
-        <button class="activity-pill-btn" onclick="openDetailsPage(${r.tmdb_id}, '${mediaType}')">
+      <div class="activity-row-actions">
+        <button class="activity-pill-btn" ${actionAttrs('openDetailsPage', r.tmdb_id, mediaType)}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           Details
         </button>
@@ -1087,7 +1037,7 @@ function renderUserReminders(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           Stream
         </a>
-        <button class="activity-icon-btn" onclick="deleteUserReminder(${r.id})" title="Delete Reminder">
+        <button class="activity-icon-btn" ${actionAttrs('deleteUserReminder', r.id)} title="Delete Reminder">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
       </div>
@@ -1105,8 +1055,7 @@ async function addItem(item, copiedFromUid = null) {
     console.error("Invalid TMDB ID for item:", item);
     return;
   }
-  const userId = currentUser ? currentUser.uid : 'default_user';
-
+  
   if (watchlist.some(i => parseInt(i.tmdb_id) === numericId)) return;
 
   const newItem = {
@@ -1122,42 +1071,11 @@ async function addItem(item, copiedFromUid = null) {
   watchlist.push(newItem);
   renderWatchlist();
 
-  // Direct client push dispatch for instant notification to user
-  if (currentUser && currentUser.ntfy_topic) {
-    try {
-      fetch(`https://ntfy.sh/${encodeURIComponent(sanitizeNtfyTopic(currentUser.ntfy_topic))}`, {
-        method: 'POST',
-        headers: {
-          'Title': 'Added to Watchlist',
-          'Priority': 'urgent',
-          'Tags': 'clapper,movie_camera'
-        },
-        body: `🎬 '${newItem.title}' is now in your watchlist!`
-      }).catch(() => {});
-    } catch (_) {}
-  }
-
-  // Direct client push dispatch to friend if copied from friend's watchlist
-  if (copiedFromUid) {
-    try {
-      const friendTopic = `vesper-${String(copiedFromUid).substring(0, 8)}`;
-      fetch(`https://ntfy.sh/${encodeURIComponent(sanitizeNtfyTopic(friendTopic))}`, {
-        method: 'POST',
-        headers: {
-          'Title': 'Watchlist Activity',
-          'Priority': 'urgent',
-          'Tags': 'sparkles,clapper'
-        },
-        body: `✨ '${currentUser ? (currentUser.display_name || 'A friend') : 'A friend'}' added '${newItem.title}' from your watchlist into theirs!`
-      }).catch(() => {});
-    } catch (_) {}
-  }
-
   try {
-    await fetch('/api/watchlist', {
+    await apiFetch('/api/watchlist', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
-      body: JSON.stringify({ item: newItem, user_id: userId, copied_from_uid: copiedFromUid })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item: newItem, copied_from_uid: copiedFromUid })
     });
   } catch (e) {
     console.error("Error adding item:", e);
@@ -1166,48 +1084,16 @@ async function addItem(item, copiedFromUid = null) {
 
 async function removeItem(id) {
   const numericId = parseInt(id);
-  const userId = currentUser ? currentUser.uid : 'default_user';
-
+  
   watchlist = watchlist.filter(i => parseInt(i.tmdb_id) !== numericId);
   renderWatchlist();
 
   try {
-    await fetch(`/api/watchlist?user_id=${encodeURIComponent(userId)}&tmdb_id=${numericId}`, {
+    await apiFetch(`/api/watchlist?tmdb_id=${numericId}`, {
       method: 'DELETE'
     });
   } catch (e) {
     console.error("Error removing item:", e);
-  }
-}
-
-async function saveWatchlistDirectly(silent = false) {
-  const saveBtn = document.getElementById('saveBtn');
-  const userId = currentUser ? currentUser.uid : 'default_user';
-  if (saveBtn && !silent) {
-    saveBtn.disabled = true;
-    saveBtn.innerHTML = `Saving...`;
-  }
-
-  try {
-    const res = await fetch('/api/watchlist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Id': userId },
-      body: JSON.stringify(watchlist)
-    });
-
-    if (res.ok) {
-      if (!silent) alert('Watchlist saved to Database!');
-    } else {
-      const errData = await res.json().catch(() => ({}));
-      if (!silent) alert('Failed to save watchlist: ' + (errData.error || res.statusText));
-    }
-  } catch (e) {
-    if (!silent) alert('Error saving watchlist: ' + e.message);
-  } finally {
-    if (saveBtn && !silent) {
-      saveBtn.disabled = false;
-      saveBtn.innerHTML = `Save Watchlist`;
-    }
   }
 }
 
@@ -1353,7 +1239,7 @@ function createMediaCard(item, isInWatchlist = false, isFriendList = false, frie
   const year = (item.release_date || item.first_air_date || item.release_year || '').substring(0, 4);
   const mediaType = item.media_type || item.type || 'movie';
   const posterPath = item.poster_path || '';
-  const posterUrl = posterPath ? `https://image.tmdb.org/t/p/w500${posterPath}` : '';
+  const posterUrl = tmdbImage(posterPath, 'w500');
   const rating = item.vote_average ? parseFloat(item.vote_average).toFixed(1) : '';
   const overview = item.overview || 'No overview available.';
   const tmdbId = parseInt(item.id || item.tmdb_id);
@@ -1468,7 +1354,7 @@ function createMediaCard(item, isInWatchlist = false, isFriendList = false, frie
     </div>
     <div class="card-content">
       <h3 class="card-title">${escapeHtml(title)}</h3>
-      <div class="card-meta">${year ? year : 'Release N/A'} • ID: ${tmdbId}</div>
+      <div class="card-meta">${year ? escapeHtml(year) : 'Release N/A'} • ID: ${tmdbId}</div>
       <p class="card-overview">${escapeHtml(overview)}</p>
       <div class="card-actions-slot"></div>
     </div>
@@ -1518,7 +1404,7 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
     pageContent.innerHTML = `
       <div class="empty-state" style="padding:2rem;">
         <p style="color:var(--g-red);">Error loading media details. (${escapeHtml(err.message)})</p>
-        <button class="g-btn g-btn-secondary" onclick="closeDetailsPage()" style="margin-top:1rem;">Back to Dashboard</button>
+        <button class="g-btn g-btn-secondary" ${actionAttrs('closeDetailsPage')} style="margin-top:1rem;">Back to Dashboard</button>
       </div>
     `;
   }
@@ -1530,9 +1416,9 @@ async function renderDetailsPage(details, id, mediaType) {
   const tagline = details.tagline || '';
   const overview = details.overview || 'No description available.';
   const posterPath = details.poster_path || '';
-  const posterUrl = posterPath ? `https://image.tmdb.org/t/p/w500${posterPath}` : '';
+  const posterUrl = tmdbImage(posterPath, 'w500');
   const backdropPath = details.backdrop_path || '';
-  const backdropUrl = backdropPath ? `https://image.tmdb.org/t/p/w1280${backdropPath}` : posterUrl;
+  const backdropUrl = tmdbImage(backdropPath, 'w1280') || posterUrl;
   const rating = details.vote_average ? parseFloat(details.vote_average).toFixed(1) : '';
   const voteCount = details.vote_count ? details.vote_count.toLocaleString() : '';
   const releaseDate = String(details.release_date || details.first_air_date || details.release_year || 'Unknown');
@@ -1652,7 +1538,7 @@ async function renderDetailsPage(details, id, mediaType) {
     <div class="cast-avatar-row">
       ${castList.map(c => `
         <div class="cast-avatar-card">
-          <img src="${c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : `https://api.dicebear.com/7.x/avataaars/svg?seed=${c.name}`}" class="cast-avatar-img" alt="${escapeHtml(c.name)}">
+          <img src="${tmdbImage(c.profile_path, 'w185') || defaultAvatar(c.name)}" class="cast-avatar-img" alt="${escapeHtml(c.name)}">
           <div class="cast-avatar-name">${escapeHtml(c.name)}</div>
           <div class="cast-avatar-role">${escapeHtml(c.character || '')}</div>
         </div>
@@ -1679,10 +1565,12 @@ async function renderDetailsPage(details, id, mediaType) {
     };
   }
 
-  const escapedTitle = title.replace(/'/g, "\\'");
+  currentMediaTitle = title;
 
   // Check if active watch reminder exists for this media
   const existingReminder = (userReminders || []).find(r => parseInt(r.tmdb_id) === parseInt(id));
+  const reminderArgs = [id, title, mediaType, posterPath,
+    ...(existingReminder ? [existingReminder.id, existingReminder.remind_at, existingReminder.note] : [])];
   let formattedReminderTime = '';
   if (existingReminder) {
     try {
@@ -1712,15 +1600,15 @@ async function renderDetailsPage(details, id, mediaType) {
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-          <button class="activity-pill-btn" onclick="openGoogleCalendarReminderDirect('${escapedTitle}', ${id}, '${existingReminder.remind_at}', '${escapeHtml((existingReminder.note || '').replace(/'/g, "\\'"))}')" title="Sync / Add event to Google Calendar">
+          <button class="activity-pill-btn" ${actionAttrs('openGoogleCalendarReminderDirect', title, id, existingReminder.remind_at, existingReminder.note)} title="Sync / Add event to Google Calendar">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
             Google Calendar
           </button>
-          <button class="activity-pill-btn" onclick="openReminderModal(${id}, '${escapedTitle}', '${mediaType}', '${posterPath}', ${existingReminder.id}, '${existingReminder.remind_at}', '${escapeHtml((existingReminder.note || '').replace(/'/g, "\\'"))}')" title="Edit reminder time">
+          <button class="activity-pill-btn" ${actionAttrs('openReminderModal', ...reminderArgs)} title="Edit reminder time">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px;"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
             Edit
           </button>
-          <button class="activity-icon-btn" onclick="deleteUserReminder(${existingReminder.id}, ${id}, '${mediaType}')" title="Delete Reminder">
+          <button class="activity-icon-btn" ${actionAttrs('deleteUserReminder', existingReminder.id, Number(id), mediaType)} title="Delete Reminder">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
           </button>
         </div>
@@ -1808,11 +1696,11 @@ async function renderDetailsPage(details, id, mediaType) {
           <a href="${hydraWatchUrl}" target="_blank" rel="noopener" class="g-btn g-btn-hydra" style="text-decoration:none;">
             Watch Free on HydraHD
           </a>
-          <button class="g-btn g-btn-secondary" onclick="openReminderModal(${id}, '${escapedTitle}', '${mediaType}', '${posterPath}', ${existingReminder ? existingReminder.id : 'null'}, '${existingReminder ? existingReminder.remind_at : ''}', '${existingReminder ? escapeHtml((existingReminder.note || '').replace(/'/g, "\\'")) : ''}')">
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', ...reminderArgs)}>
             ⏰ ${existingReminder ? 'Reschedule' : 'Remind Me'}
           </button>
-          <button class="g-btn g-btn-secondary" onclick="openRatingModal(${id}, '${escapedTitle}')">Rate & Review</button>
-          <button class="g-btn g-btn-secondary" onclick="openCommentModal(${id}, '${escapedTitle}')">Add Comment</button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openRatingModal', id, title)}>Rate & Review</button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openCommentModal', id, title)}>Add Comment</button>
         </div>
 
         <!-- Added Reviews & Comments Feed -->
@@ -1897,11 +1785,10 @@ async function saveRatingFromModal() {
   const reviewText = document.getElementById('modalReviewText').value.trim();
 
   try {
-    const res = await fetch('/api/ratings', {
+    const res = await apiFetch('/api/ratings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        user_id: currentUser.uid,
         tmdb_id: currentRatingTmdbId,
         score: selectedScore,
         review: reviewText
@@ -1959,11 +1846,10 @@ async function saveCommentFromModal() {
   if (!content) return alert('Please enter a comment.');
 
   try {
-    const res = await fetch('/api/comments', {
+    const res = await apiFetch('/api/comments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        user_id: currentUser.uid,
         tmdb_id: currentCommentTmdbId,
         content: content,
         parent_id: currentReplyParentId,
@@ -2010,7 +1896,7 @@ function openReminderModal(id, title, mediaType = 'movie', posterPath = '', exis
   const noteEl = document.getElementById('reminderNoteInput');
 
   if (existingRemindAt && dtInput) {
-    dtInput.value = existingRemindAt;
+    dtInput.value = toLocalInput(existingRemindAt);
   } else {
     setReminderPreset('tonight');
   }
@@ -2110,27 +1996,20 @@ async function saveReminderFromModal() {
   if (!remindAt) return alert('Please select a date and time for your reminder.');
 
   try {
-    // If we're updating an existing reminder, delete the prior one first
-    if (editingReminderId) {
-      await fetch('/api/reminders/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reminder_id: editingReminderId, user_id: currentUser.uid })
-      });
-    }
-
-    const res = await fetch('/api/reminders', {
+    const remindAtUtc = new Date(remindAt).toISOString();
+    const res = await apiFetch(editingReminderId ? '/api/reminders/update' : '/api/reminders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        user_id: currentUser.uid,
-        tmdb_id: currentReminderTmdbId,
-        media_title: currentReminderMediaTitle,
-        media_type: currentReminderMediaType,
-        poster_path: currentReminderPosterPath,
-        remind_at: remindAt,
-        note: note
-      })
+      body: JSON.stringify(editingReminderId
+        ? { reminder_id: editingReminderId, remind_at: remindAtUtc, note }
+        : {
+            tmdb_id: currentReminderTmdbId,
+            media_title: currentReminderMediaTitle,
+            media_type: currentReminderMediaType,
+            poster_path: currentReminderPosterPath,
+            remind_at: remindAtUtc,
+            note
+          })
     });
 
     if (res.ok) {
@@ -2155,10 +2034,10 @@ async function deleteUserReminder(reminderId, reloadDetailsTmdbId = null, mediaT
   if (!confirm("Are you sure you want to delete this reminder?")) return;
 
   try {
-    const res = await fetch('/api/reminders/delete', {
+    const res = await apiFetch('/api/reminders/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reminder_id: reminderId, user_id: currentUser.uid })
+      body: JSON.stringify({ reminder_id: reminderId })
     });
     if (res.ok) {
       await loadUserReminders();
@@ -2196,11 +2075,10 @@ async function submitInlineReply(parentId, tmdbId, targetUserId) {
   if (!content) return alert('Please enter a reply.');
 
   try {
-    const res = await fetch('/api/comments', {
+    const res = await apiFetch('/api/comments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        user_id: currentUser.uid,
         tmdb_id: tmdbId,
         content: content,
         parent_id: parentId,
@@ -2238,8 +2116,8 @@ async function loadCommentsAndRatings(tmdbId) {
 
   try {
     const [ratingsRes, commentsRes] = await Promise.all([
-      fetch(`/api/ratings?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => []),
-      fetch(`/api/comments?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => [])
+      apiFetch(`/api/ratings?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => []),
+      apiFetch(`/api/comments?tmdb_id=${tmdbId}`).then(r => r.json()).catch(() => [])
     ]);
 
     const ratings = Array.isArray(ratingsRes) ? ratingsRes : [];
@@ -2262,7 +2140,7 @@ async function loadCommentsAndRatings(tmdbId) {
               <span class="score-count">${ratings.length} community review${ratings.length > 1 ? 's' : ''}</span>
             </div>
           </div>
-          <button class="g-btn g-btn-secondary" style="font-size:0.8rem; padding:0.35rem 0.85rem;" onclick="openRatingModal(${tmdbId}, currentMediaTitle || 'Media')">
+          <button class="g-btn g-btn-secondary" style="font-size:0.8rem; padding:0.35rem 0.85rem;" ${actionAttrs('openRatingModal', tmdbId, currentMediaTitle || 'Media')}>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="margin-right:4px;"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>Rate / Edit Your Review
           </button>
         </div>
@@ -2280,7 +2158,7 @@ async function loadCommentsAndRatings(tmdbId) {
               <div class="review-card">
                 <div class="review-header">
                   <div class="review-user">
-                    <img src="${r.user_photo || `https://api.dicebear.com/7.x/avataaars/svg?seed=${r.user_id}`}" class="user-avatar-img" style="width:28px; height:28px;">
+                    <img src="${safeImageUrl(r.user_photo, defaultAvatar(r.user_id))}" class="user-avatar-img" style="width:28px; height:28px;">
                     <span class="review-author">${escapeHtml(r.user_name)}</span>
                   </div>
                   <div style="display:flex; align-items:center; gap:0.6rem;">
@@ -2289,7 +2167,7 @@ async function loadCommentsAndRatings(tmdbId) {
                       <span class="review-score-val">${r.score}/5</span>
                     </div>
                     ${isMyReview ? `
-                      <button class="item-delete-btn" onclick="deleteUserRating(${r.id}, ${tmdbId})" title="Delete your review">
+                      <button class="item-delete-btn" ${actionAttrs('deleteUserRating', r.id, tmdbId)} title="Delete your review">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                         Delete
                       </button>
@@ -2334,19 +2212,19 @@ async function loadCommentsAndRatings(tmdbId) {
                 <div class="comment-card">
                   <div class="comment-header">
                     <div class="comment-user">
-                      <img src="${c.user_photo || `https://api.dicebear.com/7.x/avataaars/svg?seed=${c.user_id}`}" class="user-avatar-img" style="width:28px; height:28px;">
+                      <img src="${safeImageUrl(c.user_photo, defaultAvatar(c.user_id))}" class="user-avatar-img" style="width:28px; height:28px;">
                       <span class="comment-author">${escapeHtml(c.user_name)}</span>
                     </div>
                     <span class="comment-date">${c.created_at ? c.created_at.substring(0, 16) : ''}</span>
                   </div>
                   <p class="comment-body">${escapeHtml(c.content)}</p>
                   <div class="comment-actions">
-                    <button class="comment-reply-btn" onclick="toggleInlineReplyBox(${c.id}, '${escapeHtml(c.user_name)}')">
+                    <button class="comment-reply-btn" ${actionAttrs('toggleInlineReplyBox', c.id)}>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
                       Reply ${replies.length > 0 ? `(${replies.length})` : ''}
                     </button>
                     ${isMyComment ? `
-                      <button class="comment-delete-btn" onclick="deleteUserComment(${c.id}, ${tmdbId})" title="Delete comment">
+                      <button class="comment-delete-btn" ${actionAttrs('deleteUserComment', c.id, tmdbId)} title="Delete comment">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                         Delete
                       </button>
@@ -2356,8 +2234,8 @@ async function loadCommentsAndRatings(tmdbId) {
                   <div class="inline-reply-box" id="reply-box-${c.id}" style="display:none; margin-top:0.75rem;">
                     <textarea class="inline-reply-textarea" placeholder="Write a reply to @${escapeHtml(c.user_name)}..."></textarea>
                     <div style="display:flex; gap:0.4rem; justify-content:flex-end; margin-top:0.4rem;">
-                      <button class="g-btn g-btn-secondary" style="font-size:0.75rem; padding:0.25rem 0.65rem; min-height:28px;" onclick="toggleInlineReplyBox(${c.id})">Cancel</button>
-                      <button class="g-btn" style="font-size:0.75rem; padding:0.25rem 0.75rem; min-height:28px;" onclick="submitInlineReply(${c.id}, ${tmdbId}, '${c.user_id}')">Post Reply</button>
+                      <button class="g-btn g-btn-secondary" style="font-size:0.75rem; padding:0.25rem 0.65rem; min-height:28px;" ${actionAttrs('toggleInlineReplyBox', c.id)}>Cancel</button>
+                      <button class="g-btn" style="font-size:0.75rem; padding:0.25rem 0.75rem; min-height:28px;" ${actionAttrs('submitInlineReply', c.id, tmdbId, c.user_id)}>Post Reply</button>
                     </div>
                   </div>
                 </div>
@@ -2370,7 +2248,7 @@ async function loadCommentsAndRatings(tmdbId) {
                         <div class="reply-card">
                           <div class="comment-header">
                             <div class="comment-user">
-                              <img src="${r.user_photo || `https://api.dicebear.com/7.x/avataaars/svg?seed=${r.user_id}`}" class="user-avatar-img" style="width:24px; height:24px;">
+                              <img src="${safeImageUrl(r.user_photo, defaultAvatar(r.user_id))}" class="user-avatar-img" style="width:24px; height:24px;">
                               <span class="comment-author">${escapeHtml(r.user_name)}</span>
                               <span class="replying-to-tag">replied to @${escapeHtml(c.user_name)}</span>
                             </div>
@@ -2379,7 +2257,7 @@ async function loadCommentsAndRatings(tmdbId) {
                           <p class="comment-body">${escapeHtml(r.content)}</p>
                           ${isMyReply ? `
                             <div class="comment-actions" style="margin-top:0.35rem;">
-                              <button class="comment-delete-btn" onclick="deleteUserComment(${r.id}, ${tmdbId})" title="Delete reply">
+                              <button class="comment-delete-btn" ${actionAttrs('deleteUserComment', r.id, tmdbId)} title="Delete reply">
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                                 Delete
                               </button>
@@ -2408,10 +2286,10 @@ async function deleteUserRating(ratingId, tmdbId) {
   if (!confirm("Are you sure you want to delete your review and rating?")) return;
 
   try {
-    const res = await fetch('/api/ratings/delete', {
+    const res = await apiFetch('/api/ratings/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rating_id: ratingId, user_id: currentUser.uid })
+      body: JSON.stringify({ rating_id: ratingId })
     });
     if (res.ok) {
       loadCommentsAndRatings(tmdbId);
@@ -2431,10 +2309,10 @@ async function deleteUserComment(commentId, tmdbId) {
   if (!confirm("Are you sure you want to delete this comment?")) return;
 
   try {
-    const res = await fetch('/api/comments/delete', {
+    const res = await apiFetch('/api/comments/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ comment_id: commentId, user_id: currentUser.uid })
+      body: JSON.stringify({ comment_id: commentId })
     });
     if (res.ok) {
       loadCommentsAndRatings(tmdbId);
@@ -2462,13 +2340,12 @@ async function loadSocialData() {
 async function searchPublicUsers() {
   const queryInput = document.getElementById('userSearchInput');
   const query = queryInput ? queryInput.value.trim() : '';
-  const currentUid = currentUser ? currentUser.uid : '';
 
   const resultsDiv = document.getElementById('userSearchResults');
   resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Searching public profiles...</p>`;
 
   try {
-    const res = await fetch(`/api/users/search?current_uid=${encodeURIComponent(currentUid)}&query=${encodeURIComponent(query)}`);
+    const res = await apiFetch(`/api/users/search?query=${encodeURIComponent(query)}`);
     const users = await res.json();
 
     // Filter out users who are already connected friends so they only appear once under Connected Friends
@@ -2483,12 +2360,12 @@ async function searchPublicUsers() {
       return `
         <div class="user-card">
           <div class="user-card-info">
-            <img src="${u.photo_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${u.uid}`}" class="user-avatar-img">
+            <img src="${safeImageUrl(u.photo_url, defaultAvatar(u.uid))}" class="user-avatar-img">
             <span class="user-card-name" title="${escapeHtml(u.display_name)}">${escapeHtml(u.display_name)}</span>
           </div>
           <div class="user-card-actions">
-            <button class="g-btn g-btn-secondary" onclick="viewFriendWishlist('${u.uid}', '${escapeHtml(u.display_name)}')">View Watchlist</button>
-            <button class="g-btn" onclick="connectUser('${u.uid}', '${escapeHtml(u.ntfy_topic || '')}')">Connect</button>
+            <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', u.uid, u.display_name)}>View Watchlist</button>
+            <button class="g-btn" ${actionAttrs('connectUser', u.uid)}>Connect</button>
           </div>
         </div>
       `;
@@ -2503,7 +2380,7 @@ async function loadFriendsList() {
   const listDiv = document.getElementById('friendsList');
   const badge = document.getElementById('friendsCountBadge');
   try {
-    const res = await fetch(`/api/connections?user_id=${encodeURIComponent(currentUser.uid)}`);
+    const res = await apiFetch('/api/connections');
     userConnections = await res.json();
 
     if (badge) badge.innerText = userConnections.length;
@@ -2516,12 +2393,12 @@ async function loadFriendsList() {
     listDiv.innerHTML = userConnections.map(f => `
       <div class="user-card">
         <div class="user-card-info">
-          <img src="${f.photo_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${f.uid}`}" class="user-avatar-img">
+          <img src="${safeImageUrl(f.photo_url, defaultAvatar(f.uid))}" class="user-avatar-img">
           <span class="user-card-name" title="${escapeHtml(f.display_name)}">${escapeHtml(f.display_name)}</span>
         </div>
         <div class="user-card-actions">
-          <button class="g-btn g-btn-secondary" onclick="viewFriendWishlist('${f.uid}', '${escapeHtml(f.display_name)}')">View Watchlist</button>
-          <button class="g-btn g-btn-danger" onclick="disconnectUser('${f.uid}')">Disconnect</button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('viewFriendWishlist', f.uid, f.display_name)}>View Watchlist</button>
+          <button class="g-btn g-btn-danger" ${actionAttrs('disconnectUser', f.uid)}>Disconnect</button>
         </div>
       </div>
     `).join('');
@@ -2537,28 +2414,14 @@ function toggleSidebarAccordion(accordionId) {
   }
 }
 
-async function connectUser(receiverUid, receiverTopic = null) {
+async function connectUser(receiverUid) {
   if (!requireAuth("Please sign in with Google to connect with users.")) return;
 
-  // Direct client push dispatch to guarantee instant arrival on friend's device
-  const targetTopic = receiverTopic || `vesper-${String(receiverUid).substring(0, 8)}`;
   try {
-    fetch(`https://ntfy.sh/${encodeURIComponent(sanitizeNtfyTopic(targetTopic))}`, {
-      method: 'POST',
-      headers: {
-        'Title': 'New Friend Connection',
-        'Priority': 'urgent',
-        'Tags': 'handshake,busts_in_silhouette'
-      },
-      body: `🤝 '${currentUser.display_name || 'A user'}' added you as a friend on VESPER!`
-    }).catch(() => {});
-  } catch (_) {}
-
-  try {
-    const res = await fetch('/api/connections', {
+    const res = await apiFetch('/api/connections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requester_id: currentUser.uid, receiver_id: receiverUid, action: 'request' })
+      body: JSON.stringify({ receiver_id: receiverUid, action: 'request' })
     });
     if (res.ok) {
       await loadSocialData();
@@ -2571,10 +2434,10 @@ async function connectUser(receiverUid, receiverTopic = null) {
 async function disconnectUser(targetUid) {
   if (!requireAuth("Please sign in with Google to manage connections.")) return;
   try {
-    const res = await fetch('/api/connections', {
+    const res = await apiFetch('/api/connections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requester_id: currentUser.uid, receiver_id: targetUid, action: 'remove' })
+      body: JSON.stringify({ receiver_id: targetUid, action: 'remove' })
     });
     if (res.ok) {
       await loadSocialData();
@@ -2593,11 +2456,12 @@ async function viewFriendWishlist(uid, name) {
   if (gridEl) gridEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Loading watchlist...</p></div>`;
 
   try {
-    const res = await fetch(`/api/watchlist?user_id=${encodeURIComponent(uid)}`);
+    const res = await apiFetch(`/api/watchlist?user_id=${encodeURIComponent(uid)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const items = await res.json();
 
     if (items.length === 0) {
-      gridEl.innerHTML = `<div class="empty-state"><p>${name}'s watchlist is currently empty.</p></div>`;
+      gridEl.innerHTML = `<div class="empty-state"><p>${escapeHtml(name)}'s watchlist is currently empty.</p></div>`;
       return;
     }
 
@@ -2632,7 +2496,7 @@ async function loadRecommendations() {
     const data = await res.json();
 
     if (!res.ok || !data.results || data.results.length === 0) {
-      container.innerHTML = `<div class="empty-state"><p>No recommendations found for ${seedItem.title}.</p></div>`;
+      container.innerHTML = `<div class="empty-state"><p>No recommendations found for ${escapeHtml(seedItem.title)}.</p></div>`;
       return;
     }
 
@@ -2646,14 +2510,19 @@ async function loadRecommendations() {
   }
 }
 
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+/* Buttons built with actionAttrs(). Only functions listed here can be called. */
+const ACTIONS = {
+  openDetailsPage, closeDetailsPage, viewFriendWishlist, connectUser, disconnectUser,
+  openRatingModal, deleteUserRating, openCommentModal, deleteUserComment,
+  toggleInlineReplyBox, submitInlineReply,
+  openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect
+};
+
+document.addEventListener('click', (e) => {
+  const button = e.target.closest('[data-action]');
+  if (!button || !Object.hasOwn(ACTIONS, button.dataset.action)) return;
+  ACTIONS[button.dataset.action](...JSON.parse(button.dataset.args));
+});
 
 /* Global Modal Dismissal on Outside Backdrop Click & Escape Key */
 window.addEventListener('click', (e) => {

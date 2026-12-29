@@ -212,11 +212,6 @@
             <span id="watchlistSectionTitle">My Watchlist</span>
             <span id="count" class="count-badge">0</span>
           </h2>
-          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-            <button id="saveBtn" class="g-btn g-btn-secondary" onclick="saveWatchlistDirectly()">
-              Save Watchlist
-            </button>
-          </div>
         </div>
 
         <!-- Watchlist & Activity Filter Pills -->
@@ -660,7 +655,7 @@
 
             <div class="onboarding-qr-container">
               <div class="onboarding-qr-box">
-                <img id="onboardQrImage" src="https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=https://ntfy.sh/vesper&margin=6" alt="QR Code" class="onboard-qr-img">
+                <div id="onboardQrImage" class="onboard-qr-img" role="img" aria-label="QR code for your notification topic"></div>
                 <div class="onboard-qr-caption">Scan with phone camera to subscribe</div>
               </div>
 
@@ -808,7 +803,13 @@
           <!-- Topic Subscription -->
           <div class="form-group" style="margin-top:0.4rem;">
             <label for="settingsNtfyTopicInput">Your Unique ntfy Topic</label>
-            <input type="text" id="settingsNtfyTopicInput" placeholder="e.g. vesper-user-1234">
+            <input type="text" id="settingsNtfyTopicInput" autocomplete="off">
+            <p id="topicPrivacyNotice" style="display:none; font-size:0.825rem; color:var(--g-subtext); margin-top:0.5rem;">
+              Your current topic can be guessed by others. Generate a private one, subscribe to it in the ntfy app, then save.
+            </p>
+            <button type="button" class="g-btn g-btn-secondary" style="margin-top:0.6rem;" onclick="generatePrivateTopic()">
+              Generate private topic
+            </button>
           </div>
 
           <div class="ntfy-action-box">
@@ -1044,7 +1045,9 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.3"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="safe.js?v=1"></script>
+  <script src="app.js?v=3.0"></script>
 </body>
 
 </html>

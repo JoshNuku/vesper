@@ -40,3 +40,26 @@ class VerifyTokenTest(unittest.TestCase):
         with mock.patch.object(auth, "_request", return_value=mock.Mock(status=200, data=b"{}")):
             with self.assertRaises(auth.AuthError):
                 auth.verify_token("Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSJ9.")
+
+    def test_tolerates_a_little_clock_drift(self):
+        _, fake = self.verify("Bearer good", return_value=GOOD)
+        self.assertEqual(fake.call_args.kwargs["clock_skew_in_seconds"], 10)
+
+
+class CachedCertsTest(unittest.TestCase):
+    def test_signing_keys_are_reused_then_refreshed(self):
+        now = [1000.0]
+        fetch = mock.Mock(return_value=mock.Mock(status=200))
+        certs = auth.CachedCerts(fetch, clock=lambda: now[0])
+        certs("https://certs", method="GET")
+        certs("https://certs", method="GET")
+        self.assertEqual(fetch.call_count, 1)
+        now[0] += 3601
+        certs("https://certs", method="GET")
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_failed_downloads_are_not_kept(self):
+        fetch = mock.Mock(side_effect=[mock.Mock(status=500), mock.Mock(status=200)])
+        certs = auth.CachedCerts(fetch, clock=lambda: 0)
+        self.assertEqual(certs("u").status, 500)
+        self.assertEqual(certs("u").status, 200)
