@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -14,7 +15,7 @@ def fake_verify(header):
     if not header or not header.startswith("Bearer "):
         raise auth.AuthError("no")
     uid = header[7:]
-    return {"uid": uid, "email": f"{uid}@example.test", "name": uid.title(), "picture": ""}
+    return {"uid": uid}
 
 
 class ServerTestCase(DbTestCase):
@@ -53,6 +54,60 @@ class ServerTestCase(DbTestCase):
             return status, raw.decode()
 
 
+class AccountTest(ServerTestCase):
+    NEW = {"username": "Efua_1", "password": "long enough", "avatar": "ghost", "country": "GH"}
+
+    def setUp(self):
+        super().setUp()
+        self.patch(server, "verify_token", side_effect=auth.verify_token)
+        self.patch(server, "guesses", new=auth.GuessLimit(tries=3, seconds=60))
+
+    def test_sign_up_sign_out_and_back_in(self):
+        status, first = self.call("POST", "/api/signup", self.NEW)
+        self.assertEqual(status, 200)
+        self.assertEqual((first["user"]["display_name"], first["user"]["photo_url"], first["user"]["country"]),
+                         ("Efua_1", "/images/avatars/ghost.svg", "GH"))
+        self.assertNotIn("password", str(first).lower())
+        self.assertEqual(self.call("POST", "/api/user/sync", {}, first["token"])[1]["uid"], first["user"]["uid"])
+        self.call("POST", "/api/logout", {}, first["token"])
+        self.assertEqual(self.call("POST", "/api/user/sync", {}, first["token"])[0], 401)
+        status, again = self.call("POST", "/api/login", {"username": " efua_1 ", "password": "long enough"})
+        self.assertEqual((status, again["user"]["uid"]), (200, first["user"]["uid"]))
+
+    def test_names_are_taken_whatever_their_case(self):
+        self.call("POST", "/api/signup", self.NEW)
+        status, reply = self.call("POST", "/api/signup", {**self.NEW, "username": "EFUA_1"})
+        self.assertEqual((status, reply["error"]), (409, "That username is taken."))
+
+    def test_bad_details_are_refused(self):
+        for change in ({"username": "a b"}, {"username": None}, {"password": "short"}, {"password": 12345678},
+                       {"avatar": "../x"}, {"avatar": None}, {"avatar": ["ghost"]}):
+            with self.subTest(change=change):
+                self.assertEqual(self.call("POST", "/api/signup", {**self.NEW, **change})[0], 400)
+
+    def test_wrong_name_and_wrong_password_look_the_same(self):
+        self.call("POST", "/api/signup", self.NEW)
+        wrong = [self.call("POST", "/api/login", {"username": n, "password": "not this one"}) for n in ("Efua_1", "nobody")]
+        self.assertEqual(wrong[0], wrong[1])
+        self.assertEqual(wrong[0][0], 403)
+        self.assertEqual(self.call("POST", "/api/login", {"username": [], "password": {}})[0], 403)
+
+    def test_guessing_is_slowed_down(self):
+        self.call("POST", "/api/signup", self.NEW)
+        tries = [self.call("POST", "/api/login", {"username": "efua_1", "password": f"guess number {i}"})[0] for i in range(4)]
+        self.assertEqual(tries, [403, 403, 403, 429])
+
+    def test_changing_avatar(self):
+        token = self.call("POST", "/api/signup", self.NEW)[1]["token"]
+        self.assertEqual(self.call("POST", "/api/user/settings", {"avatar": "robot"}, token)[1]["photo_url"], "/images/avatars/robot.svg")
+        self.assertEqual(self.call("POST", "/api/user/settings", {"onboarded": True}, token)[1]["photo_url"], "/images/avatars/robot.svg")
+        self.assertEqual(self.call("POST", "/api/user/settings", {"avatar": "https://evil.test/x.png"}, token)[0], 400)
+
+    def test_every_avatar_has_a_picture(self):
+        folder = os.path.join(server.WEB_DIR, "images", "avatars")
+        self.assertEqual({f[:-4] for f in os.listdir(folder)}, set(server.AVATARS) | {"person"})
+
+
 class SignInTest(ServerTestCase):
     def test_private_endpoints_need_a_token(self):
         calls = [("GET", p) for p in (
@@ -64,7 +119,7 @@ class SignInTest(ServerTestCase):
             "/api/user/sync", "/api/user/settings", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
             "/api/notifications/read", "/api/like", "/api/watchlist", "/api/watchlist/remove",
             "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
-            "/api/reminders", "/api/reminders/update", "/api/reminders/delete")]
+            "/api/reminders", "/api/reminders/update", "/api/reminders/delete", "/api/logout")]
         calls += [("DELETE", p + "?user_id=ann&tmdb_id=1&rating_id=1&comment_id=1&reminder_id=1") for p in (
             "/api/watchlist", "/api/ratings", "/api/comments", "/api/reminders")]
         for method, path in calls:
@@ -77,12 +132,9 @@ class SignInTest(ServerTestCase):
             self.assertEqual(self.call("GET", path)[0], 200)
 
     def test_sync_uses_the_token_not_the_body(self):
-        status, me = self.call("POST", "/api/user/sync", {"uid": "ann", "email": "evil@x.test"}, user="new")
-        self.assertEqual((status, me["uid"], me["email"]), (200, "new", "new@example.test"))
-        self.assertEqual(db.get_user("ann")["email"], "ann@example.test")
+        status, me = self.call("POST", "/api/user/sync", {"uid": "ann", "email": "evil@x.test"}, user="bob")
+        self.assertEqual((status, me["uid"], me["email"]), (200, "bob", "bob@example.test"))
 
-
-class CountryTest(ServerTestCase):
     def test_sync_fills_in_a_missing_country_but_keeps_a_chosen_one(self):
         self.assertEqual(self.call("POST", "/api/user/sync", {"country": "GH"}, "ann")[1]["country"], "GH")
         self.call("POST", "/api/user/settings", {"country": "GB"}, "ann")

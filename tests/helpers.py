@@ -26,6 +26,8 @@ class DbTestCase(unittest.TestCase):
         db.init_db()
 
     def add_user(self, uid, name=None, public=True):
-        db.upsert_user(uid, f"{uid}@example.test", name or uid, "")
+        db.create_user(uid, uid, "no-password", "")
+        # Accounts from before usernames still have a real name and an email
+        db._query("UPDATE users SET display_name = ?, email = ? WHERE uid = ?;", (name or uid, f"{uid}@example.test", uid))
         db.update_user_settings(uid, is_public=public)
         return db.get_user(uid)

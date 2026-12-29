@@ -1,60 +1,101 @@
-"""Works out who is calling from their Firebase ID token."""
-import os
+"""Usernames, passwords and staying signed in."""
+import hashlib
+import hmac
+import re
+import secrets
+import threading
 import time
 
-import google.auth.exceptions
-from google.auth.transport import requests as google_requests
-from google.oauth2 import id_token
+import db
 
-DEFAULT_PROJECT_ID = "swivel-ec2db"
+SESSION_SECONDS = 90 * 24 * 3600
+SCRYPT = {"n": 2 ** 14, "r": 8, "p": 5}  # OWASP's setting for 16 MB of memory
 
-CERT_LIFETIME_SECONDS = 3600
-
-
-class CachedCerts:
-    """Keeps Google's signing keys between requests instead of downloading them each time."""
-
-    def __init__(self, fetch, clock=time.monotonic):
-        self._fetch = fetch
-        self._clock = clock
-        self._saved = {}
-
-    def __call__(self, url, **kwargs):
-        saved = self._saved.get(url)
-        if saved and self._clock() < saved[0]:
-            return saved[1]
-        response = self._fetch(url, **kwargs)
-        if response.status == 200:
-            self._saved[url] = (self._clock() + CERT_LIFETIME_SECONDS, response)
-        return response
-
-
-_request = CachedCerts(google_requests.Request())
+# Hashing is slow on purpose, so a rush of sign-ins must not use up the server
+_hashing = threading.BoundedSemaphore(2)
 
 
 class AuthError(Exception):
     """The caller has no valid sign-in."""
 
 
-def verify_token(header):
-    """Return the signed-in user for an Authorization header, or raise AuthError."""
+def valid_username(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]{3,20}", value) is not None
+
+
+def valid_password(value):
+    return isinstance(value, str) and 8 <= len(value) <= 128
+
+
+def _scrypt(password, salt):
+    with _hashing:
+        return hashlib.scrypt(password.encode("utf-8", "surrogatepass"), salt=salt, **SCRYPT)
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    return f"{salt.hex()}${_scrypt(password, salt).hex()}"
+
+
+def password_matches(password, saved):
+    """False for accounts that never had a password."""
+    salt, _, expected = (saved or "").partition("$")
+    if not expected:
+        return False
+    return hmac.compare_digest(_scrypt(password, bytes.fromhex(salt)).hex(), expected)
+
+
+class GuessLimit:
+    """Allows a few tries per name, then none until the wait is over."""
+
+    def __init__(self, tries=10, seconds=900, clock=time.monotonic):
+        self._tries, self._seconds, self._clock = tries, seconds, clock
+        self._seen = {}
+        self._lock = threading.Lock()
+
+    def allow(self, name):
+        with self._lock:
+            now = self._clock()
+            if len(self._seen) > 10_000:
+                self._seen = {k: v for k, v in self._seen.items() if v[1] > now}
+            count, until = self._seen.get(name, (0, 0))
+            if until <= now:
+                count, until = 0, now + self._seconds
+            self._seen[name] = (count + 1, until)
+            return count < self._tries
+
+    def clear(self, name):
+        with self._lock:
+            self._seen.pop(name, None)
+
+
+def _token_hash(header):
+    """Only a hash of each token is stored, so a leaked database signs nobody in."""
     scheme, _, token = (header or "").partition(" ")
     token = token.strip()
     if scheme != "Bearer" or not token:
         raise AuthError("Missing sign-in token.")
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
-    project = os.getenv("FIREBASE_PROJECT_ID") or DEFAULT_PROJECT_ID
-    try:
-        claims = id_token.verify_firebase_token(token, _request, audience=project,
-                                                clock_skew_in_seconds=10)
-    except (ValueError, google.auth.exceptions.GoogleAuthError) as e:
-        raise AuthError("Invalid sign-in token.") from e
 
-    if not claims or claims.get("iss") != f"https://securetoken.google.com/{project}" or not claims.get("sub"):
+def start_session(uid):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    db.add_session(_token_hash(f"Bearer {token}"), uid, now + SESSION_SECONDS, now)
+    return token
+
+
+def extend_session(header):
+    db.extend_session(_token_hash(header), int(time.time()) + SESSION_SECONDS)
+
+
+def end_session(header):
+    db.delete_session(_token_hash(header))
+
+
+def verify_token(header):
+    """Return the signed-in user for an Authorization header, or raise AuthError."""
+    uid = db.get_session_user(_token_hash(header), int(time.time()))
+    if not uid:
         raise AuthError("Invalid sign-in token.")
-    return {
-        "uid": claims["sub"],
-        "email": claims.get("email"),
-        "name": claims.get("name"),
-        "picture": claims.get("picture"),
-    }
+    return {"uid": uid}

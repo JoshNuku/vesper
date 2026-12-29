@@ -1,65 +1,76 @@
 import unittest
 from unittest import mock
 
-from tests import helpers  # noqa: F401
+from tests.helpers import DbTestCase, db
 import auth
 
-GOOD = {"sub": "u1", "email": "a@b.c", "name": "Ann", "picture": "https://x/y.png",
-        "iss": "https://securetoken.google.com/swivel-ec2db"}
+
+class UsernameTest(unittest.TestCase):
+    def test_allows_short_plain_names_only(self):
+        for good in ("ama", "Kofi_99", "a" * 20):
+            self.assertTrue(auth.valid_username(good), good)
+        for bad in ("ab", "a" * 21, "two words", "é" * 4, "<b>x</b>", "ama\n", "", None, 5, ["ama"]):
+            self.assertFalse(auth.valid_username(bad), bad)
+
+    def test_passwords_need_eight_characters(self):
+        self.assertTrue(auth.valid_password("8 chars!"))
+        for bad in ("short", "x" * 129, None, 12345678):
+            self.assertFalse(auth.valid_password(bad), bad)
 
 
-class VerifyTokenTest(unittest.TestCase):
-    def verify(self, header, **kw):
-        with mock.patch.object(auth.id_token, "verify_firebase_token", **kw) as fake:
-            return auth.verify_token(header), fake
+class PasswordTest(unittest.TestCase):
+    def test_only_the_right_password_matches_and_it_is_not_stored(self):
+        saved = auth.hash_password("correct horse")
+        self.assertNotIn("correct", saved)
+        self.assertNotEqual(saved, auth.hash_password("correct horse"))
+        self.assertTrue(auth.password_matches("correct horse", saved))
+        self.assertFalse(auth.password_matches("wrong horse", saved))
 
-    def test_rejects_missing_or_malformed_header(self):
-        for header in (None, "", "Basic abc", "Bearer ", "abc"):
+    def test_accounts_without_a_password_never_match(self):
+        for saved in (None, "", "junk"):
+            self.assertFalse(auth.password_matches("", saved))
+
+
+class SessionTest(DbTestCase):
+    def test_a_token_names_its_owner_until_signed_out(self):
+        self.add_user("u1")
+        token = auth.start_session("u1")
+        self.assertEqual(auth.verify_token(f"Bearer {token}"), {"uid": "u1"})
+        self.assertNotIn(token, str(db._query("SELECT * FROM sessions;", fetch=True)))
+        auth.end_session(f"Bearer {token}")
+        with self.assertRaises(auth.AuthError):
+            auth.verify_token(f"Bearer {token}")
+
+    def test_rejects_missing_malformed_and_made_up_tokens(self):
+        for header in (None, "", "Basic abc", "Bearer ", "abc", "Bearer made-up"):
             with self.subTest(header=header), self.assertRaises(auth.AuthError):
-                self.verify(header, return_value=GOOD)
+                auth.verify_token(header)
 
-    def test_rejects_token_the_verifier_refuses(self):
-        with self.assertRaises(auth.AuthError):
-            self.verify("Bearer forged", side_effect=ValueError("bad signature"))
-
-    def test_rejects_other_issuer(self):
-        with self.assertRaises(auth.AuthError):
-            self.verify("Bearer t", return_value={**GOOD, "iss": "https://evil.test"})
-
-    def test_rejects_token_without_a_subject(self):
-        with self.assertRaises(auth.AuthError):
-            self.verify("Bearer t", return_value={**GOOD, "sub": ""})
-
-    def test_returns_identity_for_this_project(self):
-        user, fake = self.verify("Bearer good", return_value=GOOD)
-        self.assertEqual(user, {"uid": "u1", "email": "a@b.c", "name": "Ann", "picture": "https://x/y.png"})
-        self.assertEqual(fake.call_args.args[0], "good")
-        self.assertEqual(fake.call_args.kwargs["audience"], "swivel-ec2db")
-
-    def test_really_rejects_an_unsigned_token(self):
-        with mock.patch.object(auth, "_request", return_value=mock.Mock(status=200, data=b"{}")):
+    def test_sessions_run_out_unless_used(self):
+        self.add_user("u1")
+        now = [1_000_000]
+        with mock.patch.object(auth.time, "time", side_effect=lambda: now[0]):
+            header = f"Bearer {auth.start_session('u1')}"
+            now[0] += auth.SESSION_SECONDS - 10
+            auth.extend_session(header)
+            now[0] += auth.SESSION_SECONDS - 10
+            self.assertEqual(auth.verify_token(header)["uid"], "u1")
+            now[0] += 20
             with self.assertRaises(auth.AuthError):
-                auth.verify_token("Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSJ9.")
-
-    def test_tolerates_a_little_clock_drift(self):
-        _, fake = self.verify("Bearer good", return_value=GOOD)
-        self.assertEqual(fake.call_args.kwargs["clock_skew_in_seconds"], 10)
+                auth.verify_token(header)
 
 
-class CachedCertsTest(unittest.TestCase):
-    def test_signing_keys_are_reused_then_refreshed(self):
-        now = [1000.0]
-        fetch = mock.Mock(return_value=mock.Mock(status=200))
-        certs = auth.CachedCerts(fetch, clock=lambda: now[0])
-        certs("https://certs", method="GET")
-        certs("https://certs", method="GET")
-        self.assertEqual(fetch.call_count, 1)
-        now[0] += 3601
-        certs("https://certs", method="GET")
-        self.assertEqual(fetch.call_count, 2)
+class GuessLimitTest(unittest.TestCase):
+    def test_too_many_wrong_guesses_are_refused_for_a_while(self):
+        now = [0.0]
+        limit = auth.GuessLimit(tries=3, seconds=60, clock=lambda: now[0])
+        self.assertEqual([limit.allow("ama") for _ in range(4)], [True, True, True, False])
+        self.assertTrue(limit.allow("kofi"))
+        now[0] = 61
+        self.assertTrue(limit.allow("ama"))
 
-    def test_failed_downloads_are_not_kept(self):
-        fetch = mock.Mock(side_effect=[mock.Mock(status=500), mock.Mock(status=200)])
-        certs = auth.CachedCerts(fetch, clock=lambda: 0)
-        self.assertEqual(certs("u").status, 500)
-        self.assertEqual(certs("u").status, 200)
+    def test_signing_in_clears_the_count(self):
+        limit = auth.GuessLimit(tries=2, seconds=60)
+        limit.allow("ama")
+        limit.clear("ama")
+        self.assertEqual([limit.allow("ama"), limit.allow("ama")], [True, True])

@@ -427,12 +427,24 @@ def init_db():
         # Films and shows can share a number, so posts record which one they're about.
         # A person's country decides which film dates they are told about.
         for table, column in (("ratings", "media_type VARCHAR(10)"), ("comments", "media_type VARCHAR(10)"),
-                              ("users", "country VARCHAR(2)")):
+                              ("users", "country VARCHAR(2)"),
+                              # Empty for accounts made with Google, before usernames
+                              ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT")):
             try:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
             except Exception:
                 conn.rollback()  # already there
+
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_username_uq_idx ON users (username_key);")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash VARCHAR(64) PRIMARY KEY,
+                user_id VARCHAR(128) NOT NULL,
+                expires_at BIGINT NOT NULL
+            );
+        """)
+        conn.commit()
 
         conn.close()
     except Exception as e:
@@ -473,44 +485,34 @@ def get_user(uid):
         print("[DB ERROR] get_user failed:", e)
         return None
 
-def upsert_user(uid, email, display_name=None, photo_url=None):
-    if not uid:
-        return None
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        existing = get_user(uid)
-        if not existing:
-            if db_url:
-                cursor.execute("""
-                    INSERT INTO users (uid, email, display_name, photo_url)
-                    VALUES (%s, %s, %s, %s);
-                """, (uid, email, display_name or email.split('@')[0], photo_url or ""))
-            else:
-                cursor.execute("""
-                    INSERT INTO users (uid, email, display_name, photo_url)
-                    VALUES (?, ?, ?, ?);
-                """, (uid, email, display_name or email.split('@')[0], photo_url or ""))
-        else:
-            if db_url:
-                cursor.execute("""
-                    UPDATE users SET email = %s, display_name = COALESCE(%s, display_name), photo_url = COALESCE(%s, photo_url)
-                    WHERE uid = %s;
-                """, (email, display_name, photo_url, uid))
-            else:
-                cursor.execute("""
-                    UPDATE users SET email = ?, display_name = COALESCE(?, display_name), photo_url = COALESCE(?, photo_url)
-                    WHERE uid = ?;
-                """, (email, display_name, photo_url, uid))
-        conn.commit()
-        conn.close()
-        return get_user(uid)
-    except Exception as e:
-        print("[DB ERROR] upsert_user failed:", e)
-        return None
+def create_user(uid, username, password_hash, photo_url, country=None):
+    """The new user, or None if the name is taken in any mix of capitals."""
+    added = _query("""
+        INSERT INTO users (uid, email, display_name, photo_url, country, username_key, password_hash)
+        VALUES (?, '', ?, ?, ?, ?, ?) ON CONFLICT (username_key) DO NOTHING;
+    """, (uid, username, photo_url, country, username.lower(), password_hash))
+    return get_user(uid) if added else None
 
-def update_user_settings(uid, is_public=None, onboarded=None, country=None):
+def get_login(username):
+    """(uid, password hash) for a username, or (None, None)."""
+    rows = _query("SELECT uid, password_hash FROM users WHERE username_key = ?;", (username.lower(),), fetch=True)
+    return rows[0] if rows else (None, None)
+
+def add_session(token_hash, user_id, expires_at, now):
+    _query("DELETE FROM sessions WHERE expires_at <= ?;", (now,))
+    _query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?);", (token_hash, user_id, expires_at))
+
+def get_session_user(token_hash, now):
+    rows = _query("SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?;", (token_hash, now), fetch=True)
+    return rows[0][0] if rows else None
+
+def extend_session(token_hash, expires_at):
+    _query("UPDATE sessions SET expires_at = ? WHERE token_hash = ?;", (expires_at, token_hash))
+
+def delete_session(token_hash):
+    _query("DELETE FROM sessions WHERE token_hash = ?;", (token_hash,))
+
+def update_user_settings(uid, is_public=None, onboarded=None, country=None, photo_url=None):
     if not uid:
         return None
     db_url = get_db_url()
@@ -524,15 +526,16 @@ def update_user_settings(uid, is_public=None, onboarded=None, country=None):
         new_public = is_public if is_public is not None else user["is_public"]
         new_onboarded = onboarded if onboarded is not None else user["onboarded"]
         new_country = country if country is not None else user["country"]
+        new_photo = photo_url if photo_url is not None else user["photo_url"]
 
         if db_url:
             cursor.execute("""
-                UPDATE users SET is_public = %s, onboarded = %s, country = %s WHERE uid = %s;
-            """, (new_public, new_onboarded, new_country, uid))
+                UPDATE users SET is_public = %s, onboarded = %s, country = %s, photo_url = %s WHERE uid = %s;
+            """, (new_public, new_onboarded, new_country, new_photo, uid))
         else:
             cursor.execute("""
-                UPDATE users SET is_public = ?, onboarded = ?, country = ? WHERE uid = ?;
-            """, (1 if new_public else 0, 1 if new_onboarded else 0, new_country, uid))
+                UPDATE users SET is_public = ?, onboarded = ?, country = ?, photo_url = ? WHERE uid = ?;
+            """, (1 if new_public else 0, 1 if new_onboarded else 0, new_country, new_photo, uid))
         conn.commit()
         conn.close()
         return get_user(uid)

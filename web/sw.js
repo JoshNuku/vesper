@@ -1,9 +1,9 @@
 /* Keeps a copy of the app itself for offline use, and shows notifications.
    API replies are private, so they are never stored here. */
-const CACHE = 'vesper-1';
+const CACHE = 'vesper-2';
 const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
   '/about', '/terms', '/privacy', '/page.js', '/images/logo.svg'];
-const LIBRARIES = ['https://www.gstatic.com', 'https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
+const LIBRARIES = ['https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
 const SLOW_MS = 4000;
 
 self.addEventListener('install', (event) => {
@@ -30,7 +30,7 @@ async function appFile(request, key) {
   return Promise.race([fresh, tooSlow]).catch(() => saved);
 }
 
-/* Fonts and the sign-in library have versioned addresses, so one copy lasts. */
+/* Fonts have versioned addresses, so one copy lasts. */
 async function library(url) {
   const cache = await caches.open(CACHE);
   const saved = await cache.match(url);
@@ -46,7 +46,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (LIBRARIES.includes(url.origin)) {
     event.respondWith(library(request.url));
-  } else if (url.origin === self.location.origin && APP.includes(url.pathname)) {
+  } else if (url.origin === self.location.origin && (APP.includes(url.pathname) || url.pathname.startsWith('/images/avatars/'))) {
     event.respondWith(appFile(request, url.pathname));
   }
 });

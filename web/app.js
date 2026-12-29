@@ -6,18 +6,7 @@ let upcomingTitles = [];
 let linkedPlace = placeFromUrl('/' + location.search);
 let isOffline = false;
 
-// Live Firebase Configuration for VESPER
-const defaultFirebaseConfig = {
-  apiKey: "AIzaSyDkEacdASMNvLHHvRMp2g41ckxnT52zJRY",
-  authDomain: "swivel-ec2db.firebaseapp.com",
-  projectId: "swivel-ec2db",
-  storageBucket: "swivel-ec2db.firebasestorage.app",
-  messagingSenderId: "47735840508",
-  appId: "1:47735840508:web:e40e466c76e8d7b2ea0179",
-  measurementId: "G-1DMYTZKRBG"
-};
-
-let firebaseInitialized = false;
+const signInToken = () => localStorage.getItem('vesper_token');
 
 // Restore cached user session immediately if present
 try {
@@ -33,7 +22,8 @@ window.onload = () => {
   initTheme();
   initBottomSheetTouchGestures();
   watchDialogs();
-  // A cached profile only decides what to show while Firebase confirms the
+  if (!signInToken()) currentUser = null;
+  // A cached profile only decides what to show while the server confirms the
   // sign-in; nothing private loads until it does.
   updateAuthUI(Boolean(currentUser));
   if (currentUser) {
@@ -41,28 +31,17 @@ window.onload = () => {
   } else {
     showLandingPage();
   }
-  initFirebase();
+  setSignIn(signInToken, () => {
+    endSession();
+    showNotice('Please sign in again.');
+  });
+  if (signInToken()) startSession();
+  else endSession();
 };
 
 /* ==========================================================================
-   Firebase Authentication & User Management
+   Accounts
    ========================================================================== */
-function initFirebase() {
-  if (typeof firebase === 'undefined') {
-    console.warn('Firebase could not be loaded.');
-    endSession();
-    return;
-  }
-  if (!firebase.apps.length) firebase.initializeApp(defaultFirebaseConfig);
-  firebaseInitialized = true;
-  firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
-  setTokenProvider(async (forceRefresh) => {
-    const user = firebase.auth().currentUser;
-    return user ? user.getIdToken(forceRefresh) : null;
-  });
-  firebase.auth().onAuthStateChanged((user) => (user ? startSession() : endSession()));
-}
-
 function rememberUser(user) {
   currentUser = user;
   localStorage.setItem('vesper_current_user', JSON.stringify(user));
@@ -76,18 +55,21 @@ async function startSession() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ country: watchCountry() })
     });
+    if (res.status === 401) return; // already signed out
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     rememberUser(await res.json());
     isOffline = false;
   } catch (e) {
-    const noConnection = e instanceof TypeError || e.code === 'auth/network-request-failed';
-    if (noConnection && currentUser && currentUser.uid === firebase.auth().currentUser.uid) {
+    if (e instanceof TypeError && currentUser) { // no connection
       openOffline();
       return;
     }
     console.error('Failed to load account:', e);
-    endSession();
-    showError("You're signed in, but Vesper couldn't load your account. Please try again.");
+    // The sign-in itself is still good, so keep it for the next try
+    currentUser = null;
+    updateAuthUI(false);
+    showLandingPage();
+    showError("Vesper couldn't load your account. Reload the page to try again.");
     return;
   }
   updateAuthUI(true);
@@ -124,7 +106,7 @@ function keepOfflineCopy() {
 
 window.addEventListener('online', () => { if (isOffline) startSession(); });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && currentUser && !isOffline && firebaseInitialized) loadInbox().catch(() => {});
+  if (!document.hidden && currentUser && !isOffline) loadInbox().catch(() => {});
 });
 
 /* Go to a place named by a notification or link. */
@@ -142,84 +124,107 @@ function endSession() {
   userActivityData = { ratings: [], comments: [] };
   inbox = { items: [], unread: 0 };
   showUnread();
+  localStorage.removeItem('vesper_token');
   localStorage.removeItem('vesper_current_user');
   localStorage.removeItem('vesper_offline');
   updateAuthUI(false);
   showLandingPage();
 }
 
-function defaultAvatar(seed) {
-  return `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
-}
-
 function updateAuthUI(isLoggedIn) {
-  const loginBtn = document.getElementById('googleLoginBtn');
-  const badge = document.getElementById('userProfileBadge');
-  const avatar = document.getElementById('userAvatar');
-  const userName = document.getElementById('userName');
-
-  // Landing page elements
-  const heroCtaBtn = document.getElementById('heroCtaBtn');
-
-  if (isLoggedIn && currentUser) {
-    if (loginBtn) loginBtn.style.display = 'none';
-    if (badge) badge.style.display = 'inline-flex';
-    const avatarUrl = currentUser.photo_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(currentUser.uid || 'user')}`;
-    if (avatar) {
-      avatar.src = avatarUrl;
-      avatar.onerror = () => {
-        avatar.src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(currentUser.uid || 'user')}`;
-      };
-    }
-    const firstName = currentUser.display_name ? currentUser.display_name.trim().split(' ')[0] : 'User';
-    if (userName) userName.innerText = firstName;
-
-    // Update modal profile card elements
-    const modalAvatar = document.getElementById('modalProfileAvatar');
-    const modalName = document.getElementById('modalProfileName');
-    const modalEmail = document.getElementById('modalProfileEmail');
-    if (modalAvatar) modalAvatar.src = avatarUrl;
-    if (modalName) modalName.innerText = currentUser.display_name || 'VESPER Member';
-    if (modalEmail) modalEmail.innerText = currentUser.email || '';
-    if (heroCtaBtn) {
-      heroCtaBtn.textContent = 'Open Vesper';
-    }
-  } else {
-    if (loginBtn) loginBtn.style.display = 'inline-flex';
-    if (badge) badge.style.display = 'none';
-    if (heroCtaBtn) {
-      heroCtaBtn.textContent = 'Sign in with Google';
-    }
-  }
+  const signedIn = Boolean(isLoggedIn && currentUser);
+  document.getElementById('userProfileBadge').style.display = signedIn ? 'inline-flex' : 'none';
+  document.getElementById('heroCtaBtn').textContent = signedIn ? 'Open Vesper' : 'Create your account';
+  document.getElementById('landingSignIn').hidden = signedIn;
+  if (!signedIn) return;
+  const photo = currentUser.photo_url || defaultAvatar(currentUser.uid);
+  ['userAvatar', 'modalProfileAvatar', 'composeAvatar'].forEach(id => {
+    const image = document.getElementById(id);
+    image.onerror = () => { image.onerror = null; image.src = defaultAvatar(currentUser ? currentUser.uid : ''); };
+    image.src = photo;
+  });
+  document.getElementById('userName').textContent = (currentUser.display_name || 'You').trim().split(' ')[0];
+  document.getElementById('modalProfileName').textContent = currentUser.display_name || 'You';
 }
 
-async function loginWithGoogle() {
-  if (!firebaseInitialized) {
-    showError("Sign-in isn't available right now. Check your connection and reload the page.");
-    return;
-  }
+/* A row of pictures to choose from; group keeps separate pickers apart. */
+function avatarChoices(group, chosen) {
+  return AVATARS.map(name => `
+    <label><input type="radio" name="${group}" value="${name}" aria-label="${name}"${name === chosen ? ' checked' : ''}><img src="/images/avatars/${name}.svg" alt=""></label>`).join('');
+}
 
-  const provider = new firebase.auth.GoogleAuthProvider();
+let creatingAccount = true;
+
+function openAuth(create = true) {
+  creatingAccount = create;
+  document.getElementById('authTitle').textContent = create ? 'Create your account' : 'Welcome back';
+  document.getElementById('authAvatars').innerHTML = create ? avatarChoices('newAvatar', AVATARS[Math.floor(Math.random() * AVATARS.length)]) : '';
+  document.getElementById('authAvatarGroup').hidden = !create;
+  document.getElementById('authHint').hidden = !create;
+  document.getElementById('authTerms').hidden = !create;
+  document.getElementById('authPassword').autocomplete = create ? 'new-password' : 'current-password';
+  document.getElementById('authSubmit').textContent = create ? 'Create account' : 'Sign in';
+  document.getElementById('authSwitch').textContent = create ? 'I already have an account' : 'Create an account instead';
+  document.getElementById('authError').textContent = '';
+  document.getElementById('authModal').style.display = 'flex';
+}
+
+function closeAuth() {
+  document.getElementById('authModal').style.display = 'none';
+  document.getElementById('authPassword').value = '';
+}
+
+function showPassword(button) {
+  const field = document.getElementById('authPassword');
+  const show = field.type === 'password';
+  field.type = show ? 'text' : 'password';
+  button.setAttribute('aria-pressed', show);
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const button = document.getElementById('authSubmit');
+  const error = document.getElementById('authError');
+  const details = { username: document.getElementById('authUsername').value.trim(), password: document.getElementById('authPassword').value };
+  if (creatingAccount) {
+    details.avatar = document.querySelector('[name=newAvatar]:checked').value;
+    details.country = watchCountry();
+  }
+  error.textContent = '';
+  button.disabled = true;
   try {
-    await firebase.auth().signInWithPopup(provider);
+    const res = await fetch(creatingAccount ? '/api/signup' : '/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details)
+    });
+    const reply = await res.json();
+    if (!res.ok) throw new Error(reply.error);
+    localStorage.setItem('vesper_token', reply.token);
+    rememberUser(reply.user);
+    closeAuth();
+    await startSession();
   } catch (e) {
-    console.error("Popup sign-in failed, trying redirect:", e);
-    try {
-      await firebase.auth().signInWithRedirect(provider);
-    } catch (err) {
-      showError("Sign-in failed: " + err.message);
-    }
+    error.textContent = e instanceof TypeError ? "Couldn't reach Vesper. Check your connection and try again." : e.message;
+  } finally {
+    button.disabled = false;
   }
 }
 
-async function logoutFirebase() {
+async function signOut() {
   await turnOffNotifications(); // while we can still tell the server
-  try {
-    if (firebaseInitialized) await firebase.auth().signOut();
-  } catch (e) {
-    console.warn(e);
-  }
+  await apiFetch('/api/logout', { method: 'POST' }).catch(() => {});
   endSession();
+}
+
+function toggleAvatars(button) {
+  const box = document.getElementById('settingsAvatars');
+  box.hidden = !box.hidden;
+  button.setAttribute('aria-expanded', !box.hidden);
+  const mine = (currentUser.photo_url || '').match(/^\/images\/avatars\/(\w+)\.svg$/);
+  if (!box.hidden) box.innerHTML = avatarChoices('myAvatar', mine && mine[1]);
+}
+
+async function changeAvatar(event) {
+  if (await saveSettings({ avatar: event.target.value })) updateAuthUI(true);
 }
 
 /* ==========================================================================
@@ -239,6 +244,8 @@ async function closeWelcome() {
 function openSettings() {
   document.getElementById('publicProfileToggle').checked = currentUser.is_public !== false;
   document.getElementById('settingsModal').style.display = 'flex';
+  document.getElementById('settingsAvatars').hidden = true;
+  document.getElementById('avatarBtn').setAttribute('aria-expanded', false);
   showInstallRow();
   showPushState();
 }
@@ -268,11 +275,11 @@ async function changePublic(toggle) {
 /* ==========================================================================
    Tab Navigation & Landing Page Routing
    ========================================================================== */
-function requireAuth(customMessage = "Please sign in with Google to access the dashboard and perform actions.") {
+function requireAuth(customMessage = "Please sign in to access the dashboard and perform actions.") {
   if (!currentUser) {
     showLandingPage();
     showNotice(customMessage);
-    loginWithGoogle();
+    openAuth(false);
     return false;
   }
   return true;
@@ -333,18 +340,18 @@ function pickFilm(film) {
 /* Made-up posts drawn by the real feed, so they look like what you get. */
 function showSamplePosts(film) {
   const hoursAgo = hours => new Date(Date.now() - hours * 3600000).toISOString();
-  const by = name => ({ uid: name.toLowerCase(), display_name: name });
+  const by = (name, avatar) => ({ uid: name.toLowerCase(), display_name: name, photo_url: `/images/avatars/${avatar}.svg` });
   const posts = document.getElementById('samplePosts');
   posts.innerHTML = (film ? postCard({
-    kind: 'commented', id: 0, user: by('Kofi'), at: hoursAgo(2), text: "Who's coming to see this with me?", likes: 4, liked: true, replies: 1,
+    kind: 'commented', id: 0, user: by('kofi', 'robot'), at: hoursAgo(2), text: "Who's coming to see this with me?", likes: 4, liked: true, replies: 1,
     titles: [{ tmdb_id: film.id, type: 'movie', title: film.title, poster_path: film.poster_path }]
   }) : '') + postCard({
-    kind: 'rated', id: 0, user: by('Ama'), at: hoursAgo(26), text: 'Even better the second time.', score: 5, likes: 2,
+    kind: 'rated', id: 0, user: by('ama', 'cat'), at: hoursAgo(26), text: 'Even better the second time.', score: 5, likes: 2,
     titles: [{ tmdb_id: 27205, type: 'movie', title: 'Inception', poster_path: '/ljsZTbVsrQSqZgWeep2B1QiDKuh.jpg' }]
   });
   if (!film) return;
   const thread = posts.querySelector('.post-thread');
-  thread.innerHTML = replyCard({ user_id: 'esi', user_name: 'Esi', created_at: hoursAgo(1), content: "Me. I'll get the seats." });
+  thread.innerHTML = replyCard({ user_id: 'esi', user_name: 'esi', user_photo: '/images/avatars/ghost.svg', created_at: hoursAgo(1), content: "Me. I'll get the seats." });
   thread.hidden = false;
 }
 
@@ -360,7 +367,7 @@ function showLandingPage() {
 
 function enterAppDirectly(preferredTab = 'home') {
   if (!currentUser) {
-    loginWithGoogle();
+    openAuth();
     return;
   }
   const landing = document.getElementById('landingPage');
@@ -384,7 +391,7 @@ const TABS = {
 function switchTab(tabName) {
   if (!currentUser) {
     showLandingPage();
-    loginWithGoogle();
+    openAuth(false);
     return;
   }
   const landing = document.getElementById('landingPage');
@@ -892,7 +899,7 @@ let currentDetailsContext = null;
 async function openDetailsPage(id, mediaType, localItem = {}) {
   if (!currentUser) {
     showLandingPage();
-    loginWithGoogle();
+    openAuth(false);
     return;
   }
   openDetailsView();
@@ -949,13 +956,13 @@ function renderDetailsPage(details, id, mediaType) {
       </div>
     </div>
     <div class="title-actions">
+      <button type="button" class="title-post" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>${rowIcon('pen')}Write a post</button>
       <button type="button" class="title-action" id="detailsSaveBtn" data-save-id="${Number(id)}" data-save-text="1"></button>
-      <button type="button" class="title-action" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>${rowIcon('pen')}Post</button>
       ${reminder ? '' : `<button type="button" class="title-action" ${actionAttrs('openReminderModal', id, title, mediaType, details.poster_path || '')}>${rowIcon('clock')}Remind me</button>`}
     </div>
     ${reminder ? reminderLine(reminder, id, title, mediaType, details.poster_path || '') : ''}
     ${details.overview ? `<p class="title-overview">${escapeHtml(details.overview)}</p>` : ''}
-    <section id="watchSection" class="watch-section" aria-labelledby="watchHeading"></section>
+    <details id="watchSection" class="more-details watch-section"></details>
     ${moreDetails(details, mediaType)}
     <section aria-labelledby="titlePostsHeading">
       <h3 id="titlePostsHeading" class="title-posts-heading">Posts</h3>
@@ -1003,7 +1010,7 @@ function moreDetails(details, mediaType) {
       <dl>${facts.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>
       ${cast.length ? `<h4>Cast</h4><div class="cast-avatar-row">${cast.map(c => `
         <div class="cast-avatar-card">
-          <img src="${tmdbImage(c.profile_path, 'w185') || defaultAvatar(c.name)}" class="cast-avatar-img" alt="" loading="lazy">
+          <img src="${tmdbImage(c.profile_path, 'w185') || '/images/avatars/person.svg'}" class="cast-avatar-img" alt="" loading="lazy">
           <div class="cast-avatar-name">${escapeHtml(c.name)}</div>
           <div class="cast-avatar-role">${escapeHtml(c.character || '')}</div>
         </div>`).join('')}</div>` : ''}
@@ -1022,10 +1029,13 @@ function renderWatchSection(details) {
   const countryName = countries.find(c => c.code === country).name;
   const loaded = Boolean(details['watch/providers']);
 
+  // A few logos on the closed row, so often there's no need to open it
+  const logos = [...new Set(groups.flatMap(group => group.services.map(s => tmdbImage(s.logo, 'w92'))))].filter(Boolean).slice(0, 3);
+
   section.innerHTML = `
+    <summary>Where to watch<span class="watch-peek">${logos.map(logo => `<img src="${logo}" alt="">`).join('')}</span></summary>
     <div class="watch-head">
-      <h3 id="watchHeading">Where to watch</h3>
-      <label><span class="visually-hidden">Country</span>
+      <label><span>Country</span>
         <select id="watchCountrySelect">
           ${countries.map(c => `<option value="${escapeHtml(c.code)}"${c.code === country ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
         </select>
@@ -1065,7 +1075,7 @@ let titleSearchTimer = null;
 
 /* title: { id, type, title, poster_path }, or nothing to let them pick one */
 function openComposer(title = null) {
-  if (!requireAuth('Please sign in with Google to post.')) return;
+  if (!requireAuth('Please sign in to post.')) return;
   document.getElementById('postText').value = '';
   document.getElementById('postSearch').value = '';
   document.getElementById('postModal').style.display = 'flex';
@@ -1342,7 +1352,7 @@ let currentReminderPosterPath = '';
 let editingReminderId = null;
 
 function openReminderModal(id, title, mediaType = 'movie', posterPath = '', existingReminderId = null, existingRemindAt = '', existingNote = '') {
-  if (!requireAuth("Please sign in with Google to set watch reminders.")) return;
+  if (!requireAuth("Please sign in to set watch reminders.")) return;
   currentReminderTmdbId = id;
   currentReminderMediaTitle = title;
   currentReminderMediaType = mediaType;
@@ -1352,7 +1362,8 @@ function openReminderModal(id, title, mediaType = 'movie', posterPath = '', exis
   const modal = document.getElementById('reminderModal');
   const titleEl = document.getElementById('reminderModalTitle');
   if (titleEl) {
-    titleEl.innerText = existingReminderId ? `Edit Watch Reminder for "${title}"` : `Set Watch Reminder for "${title}"`;
+    titleEl.textContent = existingReminderId ? 'Change reminder' : 'Remind me';
+    document.getElementById('reminderFilm').textContent = `${title}, at 8 pm or whenever you like`;
   }
   
   const dtInput = document.getElementById('reminderDatetimeInput');
@@ -1617,7 +1628,7 @@ async function loadFriendsList() {
 }
 
 async function connectUser(receiverUid) {
-  if (!requireAuth("Please sign in with Google to connect with users.")) return;
+  if (!requireAuth("Please sign in to connect with users.")) return;
 
   try {
     const res = await apiFetch('/api/connections', {
@@ -1634,7 +1645,7 @@ async function connectUser(receiverUid) {
 }
 
 async function disconnectUser(targetUid, name) {
-  if (!requireAuth("Please sign in with Google to manage connections.")) return;
+  if (!requireAuth("Please sign in to manage connections.")) return;
   if (!(await askToConfirm(`Remove ${name} from your friends?`, 'Remove'))) return;
   try {
     const res = await apiFetch('/api/connections', {
@@ -1690,7 +1701,6 @@ async function viewFriendWishlist(uid, name) {
 function loadHome() {
   renderUpcoming();
   document.getElementById('homeStart').hidden = watchlist.length > 0;
-  document.getElementById('composeAvatar').src = safeImageUrl(currentUser.photo_url, defaultAvatar(currentUser.uid));
   loadFeed();
 }
 

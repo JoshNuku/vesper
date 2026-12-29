@@ -2,6 +2,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.parse
@@ -26,10 +27,11 @@ import alerts  # noqa: E402
 import feed  # noqa: E402
 import push  # noqa: E402
 import titles  # noqa: E402
+import auth  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
 from db import (  # noqa: E402
     init_db, get_db_status, load_watchlist, add_to_watchlist, remove_from_watchlist,
-    get_user, upsert_user, update_user_settings, get_public_users,
+    get_user, create_user, get_login, update_user_settings, get_public_users,
     get_user_connections, manage_connection, are_connected, can_view_watchlist,
     add_rating, get_ratings, delete_rating,
     add_comment, get_comments, get_comment, delete_comment, get_user_activity,
@@ -42,6 +44,7 @@ PORT = int(os.getenv("PORT", 8000))
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
 MAX_BODY_BYTES = 1_000_000
 PAGES = ('/about', '/terms', '/privacy')
+AVATARS = ('popcorn', 'ghost', 'robot', 'alien', 'cat', 'vampire', 'astronaut', 'cyclops', 'mummy', 'ninja', 'pumpkin', 'skull')
 
 DISCOVER_PATHS = {
     'popular_movies': ('movie/popular', 'movie'),
@@ -52,6 +55,7 @@ DISCOVER_PATHS = {
 
 _TMDB_CACHE = {}
 _release_check_lock = threading.Lock()
+guesses = auth.GuessLimit()
 
 
 class HttpError(Exception):
@@ -104,6 +108,12 @@ def optional_media_type(value):
 
 def optional_country(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Z]{2}", value) else None
+
+
+def avatar_url(name):
+    if not isinstance(name, str) or name not in AVATARS:
+        raise HttpError(400, "Choose one of the avatars.")
+    return f"/images/avatars/{name}.svg"
 
 
 def require_media_type(value):
@@ -243,9 +253,41 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
 
     # --- Account ---
 
+    def sign_up(self, me, body):
+        username, password = str(body.get('username') or '').strip(), body.get('password')
+        if not auth.valid_username(username):
+            raise HttpError(400, "Usernames are 3 to 20 letters, numbers or _.")
+        if not auth.valid_password(password):
+            raise HttpError(400, "Passwords need at least 8 characters.")
+        photo = avatar_url(body.get('avatar'))
+        if get_login(username)[0]:
+            raise HttpError(409, "That username is taken.")
+        user = create_user(f"u_{secrets.token_hex(12)}", username, auth.hash_password(password), photo,
+                           optional_country(body.get('country')))
+        if not user:
+            raise HttpError(409, "That username is taken.")
+        return {"token": auth.start_session(user['uid']), "user": user}
+
+    def log_in(self, me, body):
+        username, password = str(body.get('username') or '').strip(), body.get('password')
+        wrong = HttpError(403, "That username and password don't match.")
+        if not auth.valid_username(username) or not auth.valid_password(password):
+            raise wrong
+        if not guesses.allow(username.lower()):
+            raise HttpError(429, "Too many tries. Wait 15 minutes, then try again.")
+        uid, saved = get_login(username)
+        if not auth.password_matches(password, saved):
+            raise wrong
+        guesses.clear(username.lower())
+        return {"token": auth.start_session(uid), "user": get_user(uid)}
+
+    def log_out(self, me, body):
+        auth.end_session(self.headers.get('Authorization'))
+        return {"status": "success"}
+
     def sync_user(self, me, body):
-        email = me['email'] or ''
-        user = upsert_user(me['uid'], email, me['name'] or email.split('@')[0] or 'Vesper user', me['picture'])
+        auth.extend_session(self.headers.get('Authorization'))
+        user = get_user(me['uid'])
         if not user:
             raise HttpError(500, "Could not load your account.")
         guess = optional_country(body.get('country'))
@@ -260,7 +302,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return user
 
     def settings(self, me, body):
-        user = update_user_settings(me['uid'], is_public=body.get('is_public'), onboarded=body.get('onboarded'),
+        photo = avatar_url(body['avatar']) if 'avatar' in body else None
+        user = update_user_settings(me['uid'], photo_url=photo, is_public=body.get('is_public'), onboarded=body.get('onboarded'),
                                     country=optional_country(body.get('country')))
         if not user:
             raise HttpError(404, "User not found.")
@@ -501,6 +544,9 @@ GET_ROUTES = {
     '/api/reminders': (CustomHandler.reminders, False),
 }
 POST_ROUTES = {
+    '/api/signup': (CustomHandler.sign_up, True),
+    '/api/login': (CustomHandler.log_in, True),
+    '/api/logout': (CustomHandler.log_out, False),
     '/api/user/sync': (CustomHandler.sync_user, False),
     '/api/user/settings': (CustomHandler.settings, False),
     '/api/like': (CustomHandler.like, False),

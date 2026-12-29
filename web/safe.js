@@ -22,28 +22,35 @@ function safeImageUrl(value, fallback) {
     const url = new URL(value);
     if (url.protocol === 'https:' || url.protocol === 'http:') return escapeHtml(url.href);
   } catch (_) {}
-  return fallback;
+  return /^\/images\/avatars\/\w+\.svg$/.test(value || '') ? value : fallback;
+}
+
+const AVATARS = ['popcorn', 'ghost', 'robot', 'alien', 'cat', 'vampire', 'astronaut', 'cyclops', 'mummy', 'ninja', 'pumpkin', 'skull'];
+
+/* For people who never chose one: always the same picture for the same person. */
+function defaultAvatar(seed) {
+  let sum = 0;
+  for (const letter of String(seed)) sum = (sum * 31 + letter.codePointAt(0)) % 9973;
+  return `/images/avatars/${AVATARS[sum % AVATARS.length]}.svg`;
 }
 
 function tmdbImage(path, size) {
   return /^\/[\w-]+\.\w+$/.test(path || '') ? `https://image.tmdb.org/t/p/${size}${path}` : '';
 }
 
-let tokenProvider = async () => null;
+let signIn = { token: () => null, onRefused: () => {} };
 
-function setTokenProvider(provider) {
-  tokenProvider = provider;
+function setSignIn(token, onRefused) {
+  signIn = { token, onRefused };
 }
 
-/* fetch() with the user's sign-in token. Tokens last an hour, so a 401 gets
-   one retry with a fresh one. */
+/* fetch() with the user's sign-in token. */
 async function apiFetch(path, options = {}, send = (url, init) => fetch(url, init)) {
-  const attempt = async (forceRefresh) => {
-    const token = await tokenProvider(forceRefresh);
-    return send(path, { ...options, headers: { ...options.headers, Authorization: `Bearer ${token || ''}` } });
-  };
-  const res = await attempt(false);
-  return res.status === 401 ? attempt(true) : res;
+  const token = signIn.token();
+  const res = await send(path, { ...options, headers: { ...options.headers, Authorization: `Bearer ${token || ''}` } });
+  // Several requests can fail together; only the first still finds the token in use
+  if (res.status === 401 && token && signIn.token() === token) signIn.onRefused();
+  return res;
 }
 
 /* UTC time from the API -> value for <input type="datetime-local">. */
@@ -54,5 +61,5 @@ function toLocalInput(iso) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { escapeHtml, actionAttrs, safeImageUrl, tmdbImage, setTokenProvider, apiFetch, toLocalInput };
+  module.exports = { escapeHtml, actionAttrs, safeImageUrl, AVATARS, defaultAvatar, tmdbImage, setSignIn, apiFetch, toLocalInput };
 }
