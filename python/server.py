@@ -24,7 +24,6 @@ if os.path.exists(env_path):
 
 import alerts  # noqa: E402
 import feed  # noqa: E402
-import ntfy  # noqa: E402
 import push  # noqa: E402
 import titles  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
@@ -243,11 +242,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return user
 
     def settings(self, me, body):
-        topic = body.get('ntfy_topic')
-        if topic and not ntfy.valid_topic(topic):
-            raise HttpError(400, "Topics can use letters, numbers, - and _ (64 at most).")
-        user = update_user_settings(me['uid'], is_public=body.get('is_public'), ntfy_topic=topic,
-                                    onboarded=body.get('onboarded'))
+        user = update_user_settings(me['uid'], is_public=body.get('is_public'), onboarded=body.get('onboarded'))
         if not user:
             raise HttpError(404, "User not found.")
         return user
@@ -339,8 +334,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not manage_connection(me['uid'], other, action):
             raise HttpError(403, "This person can't be added.")
         if action == 'request' and not already_friends:
-            alerts.deliver(other, display_name(get_user(me['uid'])), "Added you as a friend", url="/?tab=friends",
-                           tags="busts_in_silhouette")
+            alerts.deliver(other, display_name(get_user(me['uid'])), "Added you as a friend", url="/?tab=friends")
         return {"status": "success"}
 
     # --- Ratings and comments ---
@@ -385,7 +379,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if recipient:
             media_type = optional_media_type(body.get('media_type')) or get_media_brief(tmdb_id)['type']
             alerts.deliver(recipient, display_name(get_user(me['uid'])), f"{verb}: \"{content[:80]}\"",
-                           url=alerts.title_path(media_type, tmdb_id), tags="speech_balloon")
+                           url=alerts.title_path(media_type, tmdb_id))
         return {"status": "success"}
 
     def remove_comment(self, me, q):
@@ -416,7 +410,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if on and post['user_id'] != me['uid'] and claim_alert(post['user_id'], f"like:{kind}:{post_id}:{me['uid']}"):
             brief = get_media_brief(post['tmdb_id'], post['type'])
             alerts.deliver(post['user_id'], display_name(get_user(me['uid'])), f"Liked your post about {brief['title']}",
-                           url=alerts.title_path(brief['type'], post['tmdb_id']), tags="heart")
+                           url=alerts.title_path(brief['type'], post['tmdb_id']))
         return {"status": "success"}
 
     def activity(self, me, q):
@@ -523,7 +517,7 @@ def process_pending_reminders():
                 continue
             delivered = alerts.deliver(
                 rem['user_id'], f"Time to watch {rem['media_title']}", rem.get('note') or "You asked for a reminder.",
-                url=alerts.title_path(rem['media_type'], rem['tmdb_id']), key=key, tags="alarm_clock", urgent=True)
+                url=alerts.title_path(rem['media_type'], rem['tmdb_id']), key=key)
             if delivered:
                 mark_reminder_sent(rem['id'])
                 sent_count += 1

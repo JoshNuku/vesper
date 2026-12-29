@@ -121,7 +121,6 @@ def init_db():
                     display_name TEXT,
                     photo_url TEXT,
                     is_public BOOLEAN DEFAULT TRUE,
-                    ntfy_topic TEXT,
                     onboarded BOOLEAN DEFAULT FALSE,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -134,7 +133,6 @@ def init_db():
                     display_name TEXT,
                     photo_url TEXT,
                     is_public INTEGER DEFAULT 1,
-                    ntfy_topic TEXT,
                     onboarded INTEGER DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
@@ -434,13 +432,6 @@ def init_db():
             except Exception:
                 conn.rollback()  # already there
 
-        # Migrate old mediatracker- ntfy topics to vesper-
-        try:
-            cursor.execute("UPDATE users SET ntfy_topic = REPLACE(ntfy_topic, 'mediatracker-', 'vesper-') WHERE ntfy_topic LIKE 'mediatracker-%';")
-            conn.commit()
-        except Exception:
-            pass
-
         conn.close()
     except Exception as e:
         print("[DB ERROR] init_db failed:", e)
@@ -453,9 +444,9 @@ def get_user(uid):
         conn = get_connection()
         cursor = conn.cursor()
         if db_url:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, ntfy_topic, onboarded, created_at FROM users WHERE uid = %s;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at FROM users WHERE uid = %s;", (uid,))
         else:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, ntfy_topic, onboarded, created_at FROM users WHERE uid = ?;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at FROM users WHERE uid = ?;", (uid,))
         row = cursor.fetchone()
         conn.close()
         if not row:
@@ -472,9 +463,8 @@ def get_user(uid):
                 "display_name": row[2],
                 "photo_url": row[3],
                 "is_public": bool(row[4]),
-                "ntfy_topic": row[5],
-                "onboarded": bool(row[6]),
-                "created_at": str(row[7])
+                "onboarded": bool(row[5]),
+                "created_at": str(row[6])
             }
     except Exception as e:
         print("[DB ERROR] get_user failed:", e)
@@ -517,7 +507,7 @@ def upsert_user(uid, email, display_name=None, photo_url=None):
         print("[DB ERROR] upsert_user failed:", e)
         return None
 
-def update_user_settings(uid, is_public=None, ntfy_topic=None, onboarded=None):
+def update_user_settings(uid, is_public=None, onboarded=None):
     if not uid:
         return None
     db_url = get_db_url()
@@ -529,17 +519,16 @@ def update_user_settings(uid, is_public=None, ntfy_topic=None, onboarded=None):
             return None
         
         new_public = is_public if is_public is not None else user["is_public"]
-        new_topic = ntfy_topic.strip() if ntfy_topic is not None else user["ntfy_topic"]
         new_onboarded = onboarded if onboarded is not None else user["onboarded"]
 
         if db_url:
             cursor.execute("""
-                UPDATE users SET is_public = %s, ntfy_topic = %s, onboarded = %s WHERE uid = %s;
-            """, (new_public, new_topic, new_onboarded, uid))
+                UPDATE users SET is_public = %s, onboarded = %s WHERE uid = %s;
+            """, (new_public, new_onboarded, uid))
         else:
             cursor.execute("""
-                UPDATE users SET is_public = ?, ntfy_topic = ?, onboarded = ? WHERE uid = ?;
-            """, (1 if new_public else 0, new_topic, 1 if new_onboarded else 0, uid))
+                UPDATE users SET is_public = ?, onboarded = ? WHERE uid = ?;
+            """, (1 if new_public else 0, 1 if new_onboarded else 0, uid))
         conn.commit()
         conn.close()
         return get_user(uid)
@@ -871,7 +860,7 @@ def get_comment(comment_id):
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        sql = "SELECT c.id, c.user_id, c.tmdb_id, c.content, u.display_name, u.ntfy_topic FROM comments c LEFT JOIN users u ON c.user_id = u.uid WHERE c.id = %s" if db_url else "SELECT c.id, c.user_id, c.tmdb_id, c.content, u.display_name, u.ntfy_topic FROM comments c LEFT JOIN users u ON c.user_id = u.uid WHERE c.id = ?"
+        sql = "SELECT c.id, c.user_id, c.tmdb_id, c.content, u.display_name FROM comments c LEFT JOIN users u ON c.user_id = u.uid WHERE c.id = %s" if db_url else "SELECT c.id, c.user_id, c.tmdb_id, c.content, u.display_name FROM comments c LEFT JOIN users u ON c.user_id = u.uid WHERE c.id = ?"
         cursor.execute(sql, (int(comment_id),))
         r = cursor.fetchone()
         conn.close()
@@ -880,7 +869,7 @@ def get_comment(comment_id):
         if isinstance(r, dict) or hasattr(r, 'keys'):
             return dict(r)
         return {
-            "id": r[0], "user_id": r[1], "tmdb_id": r[2], "content": r[3], "display_name": r[4], "ntfy_topic": r[5]
+            "id": r[0], "user_id": r[1], "tmdb_id": r[2], "content": r[3], "display_name": r[4]
         }
     except Exception as e:
         print("[DB ERROR] get_comment failed:", e)

@@ -16,7 +16,7 @@ Circle (the community app) is organised around a home feed and a notifications t
 ## Rules
 
 - No new required settings. The push signing key is made once and kept in the database.
-- ntfy: new accounts don't get a topic. Existing topics keep receiving alerts until the person turns ntfy off.
+- ntfy: removed completely (later request, replacing the original plan to keep existing topics). The old `ntfy_topic` column stays unused in existing databases.
 - Someone without a topic must never fall back to a shared public topic.
 - Push endpoints come from the browser, so the server only posts to known push services.
 - Signing out stops notifications on that device and clears its offline copy.

@@ -43,11 +43,9 @@ class PrivacyTest(DbTestCase):
                          [{"uid": "u1", "display_name": "Ann", "photo_url": ""}])
         self.assertEqual(db.get_public_users(query="example.test"), [])
 
-    def test_new_accounts_have_no_topic(self):
-        self.assertFalse(self.add_user("abcdefgh12345")["ntfy_topic"])
-
-    def test_existing_guessable_topic_keeps_working(self):
-        self.add_user("abcdefgh1")
-        db.update_user_settings("abcdefgh1", ntfy_topic="vesper-abcdefgh")
-        db.upsert_user("abcdefgh1", "a@b.c", "Ann", "")
-        self.assertEqual(db.get_user("abcdefgh1")["ntfy_topic"], "vesper-abcdefgh")
+    def test_an_older_database_with_an_unused_column_still_works(self):
+        db._query("ALTER TABLE users ADD COLUMN ntfy_topic TEXT;", ())
+        db.init_db()
+        user = self.add_user("old", "Ann", public=False)
+        self.assertEqual((user["display_name"], user["is_public"]), ("Ann", False))
+        self.assertNotIn("ntfy_topic", user)

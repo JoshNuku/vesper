@@ -64,33 +64,22 @@ class DeliverTest(DbTestCase):
     def setUp(self):
         super().setUp()
         self.add_user("u")
-        for name, module, result in (("push", alerts.push, "sent"), ("ntfy", alerts.ntfy, True)):
-            patch = mock.patch.object(module, "send", return_value=result)
-            setattr(self, name, patch.start())
-            self.addCleanup(patch.stop)
+        patch = mock.patch.object(alerts.push, "send", return_value="sent")
+        self.push = patch.start()
+        self.addCleanup(patch.stop)
 
     def test_kept_in_the_inbox_even_with_no_device(self):
         self.assertTrue(alerts.deliver("u", "Hi", "there", url="/?title=tv-7"))
         item = db.get_notifications("u")["items"][0]
         self.assertEqual((item["title"], item["body"], item["url"], item["is_read"]), ("Hi", "there", "/?title=tv-7", False))
         self.push.assert_not_called()
-        self.ntfy.assert_not_called()
 
-    def test_no_link_is_sent_when_the_address_is_unknown(self):
-        db.update_user_settings("u", ntfy_topic="mine")
-        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": ""}):
-            alerts.deliver("u", "Hi", "there")
-        self.assertIsNone(self.ntfy.call_args.kwargs["click"])
-
-    def test_goes_to_every_device_and_an_existing_topic(self):
+    def test_goes_to_every_device(self):
         db.save_subscription("u", *self.SUB)
         db.save_subscription("u", "https://web.push.apple.com/x", "p", "a")
-        db.update_user_settings("u", ntfy_topic="mine")
-        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://v.test/"}):
-            self.assertTrue(alerts.deliver("u", "Hi", "there", url="/?title=tv-7"))
+        self.assertTrue(alerts.deliver("u", "Hi", "there", url="/?title=tv-7"))
         self.assertEqual(self.push.call_count, 2)
-        self.assertEqual(self.ntfy.call_args.args[0], "mine")
-        self.assertEqual(self.ntfy.call_args.kwargs["click"], "https://v.test/?title=tv-7")
+        self.assertEqual(self.push.call_args.args[1], {"title": "Hi", "body": "there", "url": "/?title=tv-7"})
 
     def test_a_retry_does_not_repeat_the_inbox_entry(self):
         db.save_subscription("u", *self.SUB)

@@ -671,7 +671,7 @@ input:focus {
   transform: translateY(-1px);
 }
 
-/* Onboarding & ntfy Modal */
+/* Modals */
 .modal-overlay {
   position: fixed;
   top: 0;

@@ -22,8 +22,8 @@ class ServerTestCase(DbTestCase):
         super().setUp()
         for uid in ("ann", "bob", "cat"):
             self.add_user(uid)
-            db.update_user_settings(uid, ntfy_topic=f"secret-{uid}")
-        self.send = self.patch(server.ntfy, "send", return_value=True)
+            db.save_subscription(uid, f"https://fcm.googleapis.com/fcm/send/{uid}", "p", "a")
+        self.send = self.patch(server.alerts.push, "send", return_value="sent")
         self.patch(server, "verify_token", side_effect=fake_verify)
         self.tmdb = self.patch(server, "tmdb_get", return_value={"results": []})
         self.httpd = server.make_server("127.0.0.1", 0)
@@ -89,12 +89,12 @@ class IsolationTest(ServerTestCase):
         self.call("POST", "/api/watchlist", {**as_ann, "item": {"tmdb_id": 5, "title": "X"}}, "bob", hdr)
         self.call("POST", "/api/ratings", {**as_ann, "tmdb_id": 5, "score": 1}, "bob")
         self.call("POST", "/api/comments", {**as_ann, "tmdb_id": 5, "content": "hi"}, "bob")
-        self.call("POST", "/api/user/settings", {**as_ann, "ntfy_topic": "stolen"}, "bob")
+        self.call("POST", "/api/user/settings", {**as_ann, "is_public": False}, "bob")
         self.call("POST", "/api/reminders", {**as_ann, "tmdb_id": 5, "media_title": "X", "remind_at": "2030-01-01T00:00Z"}, "bob")
         self.call("POST", "/api/connections", {**as_ann, "receiver_id": "cat"}, "bob")
         self.assertEqual(db.load_watchlist("ann"), [])
         self.assertEqual(db.get_user_activity("ann"), {"ratings": [], "comments": []})
-        self.assertNotEqual(db.get_user("ann")["ntfy_topic"], "stolen")
+        self.assertTrue(db.get_user("ann")["is_public"])
         self.assertEqual(db.get_user_reminders("ann"), [])
         self.assertFalse(db.are_connected("ann", "cat"))
         self.assertEqual(len(db.load_watchlist("bob")), 1)
@@ -125,11 +125,11 @@ class IsolationTest(ServerTestCase):
         self.assertEqual(self.call("GET", "/api/watchlist", user="ann")[0], 200)
         self.assertEqual(self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")[0], 403)
 
-    def test_responses_never_hold_another_users_email_or_topic(self):
+    def test_responses_never_hold_another_users_email_or_device(self):
         db.manage_connection("ann", "bob", "request")
         db.add_rating("ann", 5, 4, "good")
         db.add_comment("ann", 5, "hello", target_user_id="bob")
-        secret = db.get_user("ann")["ntfy_topic"]
+        secret = db.get_subscriptions("ann")[0]["endpoint"]
         for path in ("/api/users/search?query=ann", "/api/connections", "/api/ratings?tmdb_id=5",
                      "/api/comments?tmdb_id=5", "/api/user/profile?uid=ann", "/api/watchlist?user_id=ann"):
             text = json.dumps(self.call("GET", path, user="bob")[1])
@@ -142,7 +142,6 @@ class SafetyTest(ServerTestCase):
         for path in ("/api/details?type=../x&id=1", "/api/details?type=movie&id=1/../2", "/api/recommendations?type=movie&id=x"):
             self.assertEqual(self.call("GET", path)[0], 400)
         self.assertEqual(self.call("POST", "/api/ratings", {"tmdb_id": 5, "score": 99}, "ann")[0], 400)
-        self.assertEqual(self.call("POST", "/api/user/settings", {"ntfy_topic": "a/b"}, "ann")[0], 400)
         self.assertEqual(self.call("POST", "/api/reminders",
                                    {"tmdb_id": 5, "media_title": "X", "remind_at": "soon"}, "ann")[0], 400)
         self.assertEqual(self.call("POST", "/api/watchlist", [], "ann")[0], 400)
@@ -180,11 +179,10 @@ class PushTest(ServerTestCase):
         self.assertEqual(self.call("POST", "/api/watchlist", {"item": {"tmdb_id": 5, "title": "X"}}, "ann")[0], 200)
         self.send.assert_not_called()
 
-    def test_friend_push_goes_to_their_private_topic_once(self):
+    def test_friend_push_goes_to_their_device_once(self):
         for _ in range(2):
             self.call("POST", "/api/connections", {"receiver_id": "bob"}, "ann")
-        topics = [c.args[0] for c in self.send.call_args_list]
-        self.assertEqual(topics, [db.get_user("bob")["ntfy_topic"]])
+        self.assertEqual([c.args[0]["endpoint"] for c in self.send.call_args_list], ["https://fcm.googleapis.com/fcm/send/bob"])
 
     def test_strangers_cannot_push_to_private_people(self):
         db.update_user_settings("bob", is_public=False)
@@ -195,10 +193,10 @@ class PushTest(ServerTestCase):
     def test_reminder_marked_sent_only_after_delivery(self):
         past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
         db.add_custom_reminder("ann", 5, "X", "movie", "", past)
-        self.send.return_value = False
+        self.send.return_value = "failed"
         self.assertEqual(server.process_pending_reminders(), 0)
         self.assertEqual(len(db.get_user_reminders("ann")), 1)
-        self.send.return_value = True
+        self.send.return_value = "sent"
         self.assertEqual(server.process_pending_reminders(), 1)
         self.assertEqual(server.process_pending_reminders(), 0)
         self.assertEqual(db.get_user_reminders("ann"), [])
@@ -230,13 +228,17 @@ class ListsTest(ServerTestCase):
 
     def test_reminder_push_opens_the_title(self):
         db.add_custom_reminder("ann", 5, "X", "tv", "", "2020-01-01T00:00Z")
-        with mock.patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://v.test"}):
-            server.process_pending_reminders()
-        self.assertEqual(self.send.call_args.kwargs["click"], "https://v.test/?title=tv-5")
+        server.process_pending_reminders()
+        self.assertEqual(self.send.call_args.args[1]["url"], "/?title=tv-5")
 
 
 class DeviceTest(ServerTestCase):
     SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": {"p256dh": "B" * 87, "auth": "a" * 22}}
+
+    def setUp(self):
+        super().setUp()
+        for uid in ("ann", "bob"):
+            db.delete_subscription(db.get_subscriptions(uid)[0]["endpoint"], uid)
 
     def test_only_known_push_services_are_accepted(self):
         for endpoint in ("http://fcm.googleapis.com/x", "https://127.0.0.1/x", "https://evil.test/x", "https://fcm.googleapis.com.evil.test/x",
@@ -280,13 +282,6 @@ class InboxTest(ServerTestCase):
         server.alerts.deliver("bob", "Newer", "arrived meanwhile")
         self.call("POST", "/api/notifications/read", {"up_to": last}, "bob")
         self.assertEqual(self.call("GET", "/api/notifications", user="bob")[1]["unread"], 1)
-
-    def test_turning_ntfy_off(self):
-        db.update_user_settings("ann", ntfy_topic="mine")
-        self.call("POST", "/api/user/settings", {"is_public": False}, "ann")
-        self.assertEqual(db.get_user("ann")["ntfy_topic"], "mine")
-        self.call("POST", "/api/user/settings", {"ntfy_topic": ""}, "ann")
-        self.assertFalse(db.get_user("ann")["ntfy_topic"])
 
 
 class FeedTest(ServerTestCase):

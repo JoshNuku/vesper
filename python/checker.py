@@ -31,7 +31,7 @@ def alert_once(user_id, tmdb_id, media_type, title, release_format, release_date
     sent = False
     try:
         sent = alerts.deliver(user_id, title, f"{WHEN[days]}: {release_format}",
-                              url=alerts.title_path(media_type, tmdb_id), key=key, urgent=True)
+                              url=alerts.title_path(media_type, tmdb_id), key=key)
     finally:
         if not sent:
             release_alert(user_id, key)

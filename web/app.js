@@ -247,9 +247,6 @@ async function closeWelcome() {
 
 function openSettings() {
   document.getElementById('publicProfileToggle').checked = currentUser.is_public !== false;
-  document.getElementById('ntfyRow').hidden = !currentUser.ntfy_topic;
-  // Topics made for early accounts came from the user ID, so others can guess them
-  document.getElementById('ntfyGuessable').hidden = currentUser.ntfy_topic !== `vesper-${currentUser.uid.substring(0, 8)}`;
   document.getElementById('settingsModal').style.display = 'flex';
   showInstallRow();
   showPushState();
@@ -275,11 +272,6 @@ async function changePublic(toggle) {
   } else {
     toggle.checked = !toggle.checked;
   }
-}
-
-async function turnOffNtfy() {
-  if (!(await askToConfirm('Stop sending alerts to the ntfy app? Vesper will only alert devices where you turned notifications on.', 'Turn off ntfy'))) return;
-  if (await saveSettings({ ntfy_topic: '' })) document.getElementById('ntfyRow').hidden = true;
 }
 
 /* ==========================================================================
