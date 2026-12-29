@@ -1,25 +1,17 @@
-import os
-import json
-import urllib.request
-import urllib.parse
 import http.server
-import socketserver
+import json
+import os
+import re
 import threading
 import time
+import urllib.parse
 
-from db import (
-    init_db, get_db_status, load_watchlist, save_watchlist, add_to_watchlist, remove_from_watchlist,
-    get_user, upsert_user, update_user_settings, get_public_users,
-    get_user_connections, manage_connection, add_rating, get_ratings, delete_rating,
-    add_comment, get_comments, get_comment, delete_comment, get_user_activity,
-    add_custom_reminder, get_user_reminders, get_due_reminders, mark_reminder_sent, delete_custom_reminder
-)
+import requests
 
-PORT = int(os.getenv("PORT", 8000))
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(BASE_DIR, 'web')
 
-# Auto-load .env file if present
+# Auto-load .env file if present, before importing modules that read settings
 env_path = os.path.join(BASE_DIR, '.env')
 if os.path.exists(env_path):
     with open(env_path, 'r', encoding='utf-8') as f:
@@ -29,102 +21,92 @@ if os.path.exists(env_path):
                 k, v = line.split('=', 1)
                 os.environ.setdefault(k.strip(), v.strip())
 
+import ntfy  # noqa: E402
+from auth import AuthError, verify_token  # noqa: E402
+from db import (  # noqa: E402
+    init_db, get_db_status, load_watchlist, add_to_watchlist, remove_from_watchlist,
+    get_user, upsert_user, update_user_settings, get_public_users,
+    get_user_connections, manage_connection, are_connected, can_view_watchlist,
+    add_rating, get_ratings, delete_rating,
+    add_comment, get_comments, get_comment, delete_comment, get_user_activity,
+    add_custom_reminder, update_custom_reminder, get_user_reminders, get_due_reminders,
+    mark_reminder_sent, delete_custom_reminder, claim_alert, release_alert,
+)
+
+PORT = int(os.getenv("PORT", 8000))
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
+MAX_BODY_BYTES = 1_000_000
+
+DISCOVER_PATHS = {
+    'popular_movies': ('movie/popular', 'movie'),
+    'popular_tv': ('tv/popular', 'tv'),
+    'upcoming': ('movie/upcoming', 'movie'),
+    'now_playing': ('movie/now_playing', 'movie'),
+}
 
 _TMDB_CACHE = {}
+_release_check_lock = threading.Lock()
+
+
+class HttpError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def tmdb_get(path, **params):
+    params['api_key'] = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
+    response = requests.get(f"https://api.themoviedb.org/3/{path}", params=params, timeout=10)
+    response.raise_for_status()
+    return response.json()
+
 
 def get_media_brief(tmdb_id, media_type="movie"):
-    try:
-        t_id = int(tmdb_id)
-    except Exception:
-        return {"title": "Media", "poster_path": None, "type": media_type}
+    t_id = int(tmdb_id)
     if t_id in _TMDB_CACHE:
         return _TMDB_CACHE[t_id]
-    api_key = get_tmdb_key()
-    for mtype in [media_type, "movie", "tv"]:
+    for mtype in dict.fromkeys([media_type, "movie", "tv"]):
         try:
-            url = f"https://api.themoviedb.org/3/{mtype}/{t_id}?api_key={api_key}"
-            req = urllib.request.Request(url, headers={'User-Agent': 'VESPER/1.0'})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                title = data.get('title') or data.get('name') or "Media Title"
-                poster = data.get('poster_path')
-                poster_url = f"https://image.tmdb.org/t/p/w500{poster}" if poster else None
-                info = {"title": title, "poster_path": poster_url, "type": mtype}
-                _TMDB_CACHE[t_id] = info
-                return info
+            data = tmdb_get(f"{mtype}/{t_id}")
         except Exception:
             continue
-    info = {"title": f"Media #{t_id}", "poster_path": None, "type": media_type}
-    _TMDB_CACHE[t_id] = info
-    return info
+        info = {
+            "title": data.get('title') or data.get('name') or "Media Title",
+            "poster_path": data.get('poster_path'),
+            "type": mtype,
+        }
+        _TMDB_CACHE[t_id] = info
+        return info
+    return {"title": f"Media #{t_id}", "poster_path": None, "type": media_type}
 
-def get_tmdb_key():
-    return os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
 
-# Initialize DB on server startup
-init_db()
+def notify(user, title, message, tags):
+    """Push to a user, if they have a topic. A failed push never fails the request."""
+    if user and user.get('ntfy_topic'):
+        ntfy.send(user['ntfy_topic'], title, message, tags=tags)
 
-def clean_ntfy_topic(topic):
-    if not topic:
-        return ""
-    t = str(topic).strip()
-    if "ntfy.sh/" in t:
-        t = t.split("ntfy.sh/")[-1]
-    t = t.strip("/").replace(" ", "-")
-    return t
 
-def send_user_ntfy_detailed(ntfy_topic, title, message, tags="clapper,popcorn", priority="urgent", click_url=None):
-    clean_topic = clean_ntfy_topic(ntfy_topic)
-    if not clean_topic:
-        print("[NTFY WARN] Empty or invalid ntfy topic provided.")
-        return False, "Empty or invalid ntfy topic."
-    url = f"https://ntfy.sh/{clean_topic}"
-    headers = {
-        "Title": title,
-        "Priority": priority,
-        "Tags": tags,
-        "User-Agent": "VESPER-MediaTracker/1.0"
-    }
-    if click_url:
-        headers["Click"] = click_url
+def display_name(user, fallback="Someone"):
+    return (user or {}).get('display_name') or fallback
 
-    # 1. Try with requests library
-    try:
-        import requests
-        resp = requests.post(url, data=message.encode("utf-8"), headers=headers, timeout=10)
-        if resp.status_code == 200:
-            return True, None
-        else:
-            print(f"[NTFY ERROR] ntfy.sh returned HTTP {resp.status_code}: {resp.text}")
-    except Exception as req_err:
-        print(f"[NTFY NOTICE] requests.post encountered issue ({req_err}), trying urllib fallback...")
 
-    # 2. Fallback to standard library urllib
-    try:
-        req = urllib.request.Request(
-            url,
-            data=message.encode("utf-8"),
-            headers=headers,
-            method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            if resp.status == 200:
-                return True, None
-            return False, f"ntfy.sh returned HTTP {resp.status}"
-    except urllib.error.HTTPError as http_err:
-        err_body = http_err.read().decode('utf-8', errors='replace') if hasattr(http_err, 'read') else ''
-        print(f"[NTFY HTTP ERROR] Status {http_err.code}: {err_body}")
-        return False, f"HTTP {http_err.code}: {err_body}"
-    except Exception as e:
-        import traceback
-        print("[NTFY ERROR] Failed to send push alert:", e)
-        print(traceback.format_exc())
-        return False, str(e)
+def require(value, message):
+    if value is None or value == '':
+        raise HttpError(400, message)
+    return value
 
-def send_user_ntfy(ntfy_topic, title, message, tags="clapper,popcorn", priority="urgent", click_url=None):
-    success, _ = send_user_ntfy_detailed(ntfy_topic, title, message, tags=tags, priority=priority, click_url=click_url)
-    return success
+
+def require_id(value, name):
+    if not re.fullmatch(r"\d{1,12}", str(value if value is not None else '')):
+        raise HttpError(400, f"Missing or invalid {name}.")
+    return int(value)
+
+
+def require_media_type(value):
+    if value not in ('movie', 'tv'):
+        raise HttpError(400, "Type must be movie or tv.")
+    return value
+
 
 class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -133,585 +115,390 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         # Prevent browser from caching static files
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
-        self.send_header('Pragma', 'no-cache')
-        self.send_header('Expires', '0')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         super().end_headers()
 
-    def _send_cors_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-User-Id')
-
-    def _send_json_response(self, status_code, data_dict):
+    def _json(self, status_code, data):
+        payload = json.dumps(data, default=str).encode('utf-8')
         self.send_response(status_code)
         self.send_header('Content-Type', 'application/json')
-        self._send_cors_headers()
+        self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
-        self.wfile.write(json.dumps(data_dict, indent=2, default=str).encode('utf-8'))
+        self.wfile.write(payload)
 
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self._send_cors_headers()
-        self.end_headers()
+    def _user(self):
+        """The caller, taken only from their verified sign-in token."""
+        return verify_token(self.headers.get('Authorization'))
+
+    def _body(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            raise HttpError(413, "Request is too large.")
+        try:
+            return json.loads(self.rfile.read(length).decode('utf-8')) if length > 0 else {}
+        except ValueError:
+            raise HttpError(400, "Body must be JSON.")
+
+    def _handle(self, routes):
+        parsed = urllib.parse.urlparse(self.path)
+        params = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        route = routes.get(parsed.path)
+        try:
+            # Read the body even when refusing, so the client gets our reply
+            body = self._body() if self.command == 'POST' else {}
+            if not route:
+                raise HttpError(404, "Endpoint not found.")
+            handler, is_public = route
+            me = None if is_public else self._user()
+            if not isinstance(body, dict):
+                raise HttpError(400, "Body must be a JSON object.")
+            result = handler(self, me, params if self.command != 'POST' else body)
+            self._json(200, result)
+        except AuthError:
+            self._json(401, {"error": "Please sign in."})
+        except HttpError as e:
+            self._json(e.status, {"error": str(e)})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            # Details can hold keys or SQL, so they stay out of the reply
+            print(f"[ERROR] {self.command} {parsed.path}: {type(e).__name__}")
+            self._json(500, {"error": "Something went wrong. Please try again."})
 
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        query_params = urllib.parse.parse_qs(parsed.query)
-
-        if path in ('/watchlist.json', '/api/watchlist'):
-            user_id = query_params.get('user_id', ['default_user'])[0]
-            watchlist = load_watchlist(user_id=user_id)
-            self._send_json_response(200, watchlist)
-
-        elif path == '/api/user/profile':
-            uid = query_params.get('uid', [''])[0]
-            user = get_user(uid)
-            if user:
-                self._send_json_response(200, user)
-            else:
-                self._send_json_response(404, {"error": "User not found."})
-
-        elif path == '/api/users/search':
-            current_uid = query_params.get('current_uid', [None])[0]
-            query = query_params.get('query', [None])[0]
-            users = get_public_users(current_uid=current_uid, query=query)
-            self._send_json_response(200, users)
-
-        elif path == '/api/connections':
-            user_id = query_params.get('user_id', [''])[0]
-            connections = get_user_connections(user_id)
-            self._send_json_response(200, connections)
-
-        elif path == '/api/watch-url':
-            query = query_params.get('query', [''])[0]
-            encoded_query = urllib.parse.quote(query)
-            watch_url = f"https://hydrahd.ws/index.php?menu=search&query={encoded_query}"
-            self._send_json_response(200, {"url": watch_url, "title": query})
-
-        elif path == '/api/ratings':
-            tmdb_id = query_params.get('tmdb_id', [None])[0]
-            user_id = query_params.get('user_id', [None])[0]
-            ratings = get_ratings(tmdb_id=tmdb_id, user_id=user_id)
-            self._send_json_response(200, ratings)
-
-        elif path == '/api/comments':
-            tmdb_id = query_params.get('tmdb_id', [None])[0]
-            target_user_id = query_params.get('target_user_id', [None])[0]
-            comments = get_comments(tmdb_id=tmdb_id, target_user_id=target_user_id)
-            self._send_json_response(200, comments)
-
-        elif path == '/api/reminders':
-            user_id = query_params.get('user_id', [''])[0]
-            reminders = get_user_reminders(user_id)
-            self._send_json_response(200, reminders)
-
-        elif path == '/api/discover':
-            tmdb_key = get_tmdb_key()
-            category = query_params.get('category', ['trending'])[0]
-
-            if category == 'popular_movies':
-                url = f"https://api.themoviedb.org/3/movie/popular?api_key={tmdb_key}"
-                default_type = 'movie'
-            elif category == 'popular_tv':
-                url = f"https://api.themoviedb.org/3/tv/popular?api_key={tmdb_key}"
-                default_type = 'tv'
-            elif category == 'upcoming':
-                url = f"https://api.themoviedb.org/3/movie/upcoming?api_key={tmdb_key}"
-                default_type = 'movie'
-            elif category == 'now_playing':
-                url = f"https://api.themoviedb.org/3/movie/now_playing?api_key={tmdb_key}"
-                default_type = 'movie'
-            else:  # trending
-                url = f"https://api.themoviedb.org/3/trending/all/week?api_key={tmdb_key}"
-                default_type = None
-
-            try:
-                req = urllib.request.Request(url, headers={'User-Agent': 'MediaTracker/1.0'})
-                with urllib.request.urlopen(req) as resp:
-                    resp_data = json.loads(resp.read().decode('utf-8'))
-                    if default_type:
-                        for item in resp_data.get('results', []):
-                            if 'media_type' not in item:
-                                item['media_type'] = default_type
-                    self._send_json_response(200, resp_data)
-            except Exception as e:
-                self._send_json_response(500, {"error": str(e)})
-
-        elif path == '/api/search':
-            tmdb_key = get_tmdb_key()
-            query = query_params.get('query', [''])[0]
-
-            if not query:
-                self._send_json_response(400, {"error": "Missing search query parameter."})
-                return
-
-            try:
-                url = f"https://api.themoviedb.org/3/search/multi?api_key={tmdb_key}&query={urllib.parse.quote(query)}"
-                req = urllib.request.Request(url, headers={'User-Agent': 'MediaTracker/1.0'})
-                with urllib.request.urlopen(req) as resp:
-                    resp_data = json.loads(resp.read().decode('utf-8'))
-                    self._send_json_response(200, resp_data)
-            except Exception as e:
-                self._send_json_response(500, {"error": str(e)})
-
-        elif path == '/api/details':
-            tmdb_key = get_tmdb_key()
-            media_type = query_params.get('type', ['movie'])[0]
-            media_id = query_params.get('id', [''])[0]
-
-            try:
-                url = f"https://api.themoviedb.org/3/{media_type}/{media_id}?api_key={tmdb_key}&append_to_response=credits,release_dates,recommendations"
-                req = urllib.request.Request(url, headers={'User-Agent': 'MediaTracker/1.0'})
-                with urllib.request.urlopen(req) as resp:
-                    resp_data = json.loads(resp.read().decode('utf-8'))
-                    self._send_json_response(200, resp_data)
-            except Exception as e:
-                self._send_json_response(500, {"error": str(e)})
-
-        elif path == '/api/user/activity':
-            user_id = query_params.get('user_id', [''])[0]
-            if not user_id:
-                self._send_json_response(400, {"error": "Missing user_id parameter."})
-                return
-            activity = get_user_activity(user_id)
-            for r in activity.get('ratings', []):
-                if not r.get('title') or not r.get('poster_path'):
-                    b = get_media_brief(r['tmdb_id'], r.get('type', 'movie'))
-                    if not r.get('title'): r['title'] = b['title']
-                    if not r.get('poster_path'): r['poster_path'] = b['poster_path']
-                    if not r.get('type'): r['type'] = b['type']
-            for c in activity.get('comments', []):
-                if not c.get('title') or not c.get('poster_path'):
-                    b = get_media_brief(c['tmdb_id'], c.get('type', 'movie'))
-                    if not c.get('title'): c['title'] = b['title']
-                    if not c.get('poster_path'): c['poster_path'] = b['poster_path']
-                    if not c.get('type'): c['type'] = b['type']
-            self._send_json_response(200, activity)
-
-        elif path == '/api/recommendations':
-            tmdb_key = get_tmdb_key()
-            media_type = query_params.get('type', ['movie'])[0]
-            media_id = query_params.get('id', [''])[0]
-
-            try:
-                url = f"https://api.themoviedb.org/3/{media_type}/{media_id}/recommendations?api_key={tmdb_key}"
-                req = urllib.request.Request(url, headers={'User-Agent': 'MediaTracker/1.0'})
-                with urllib.request.urlopen(req) as resp:
-                    resp_data = json.loads(resp.read().decode('utf-8'))
-                    self._send_json_response(200, resp_data)
-            except Exception as e:
-                self._send_json_response(500, {"error": str(e)})
-
-        elif path == '/api/db-status':
-            status = get_db_status()
-            self._send_json_response(200 if status.get('connected') else 503, status)
-
-        elif path in ('/api/cron/check', '/api/cron/trigger'):
-            reminders_sent = process_pending_reminders()
-            try:
-                from checker import check_releases
-                check_releases()
-                self._send_json_response(200, {"status": "success", "message": "Release check and reminder dispatch triggered successfully.", "reminders_sent": reminders_sent})
-            except Exception as e:
-                print("[CRON ERROR]:", e)
-                self._send_json_response(500, {"status": "error", "error": str(e), "reminders_sent": reminders_sent})
-
+        if urllib.parse.urlparse(self.path).path.startswith('/api/'):
+            self._handle(GET_ROUTES)
         else:
             super().do_GET()
 
     def do_POST(self):
-        content_length = int(self.headers.get('Content-Length', 0))
-        body_bytes = self.rfile.read(content_length) if content_length > 0 else b'{}'
-        try:
-            body = json.loads(body_bytes.decode('utf-8'))
-        except Exception:
-            body = {}
-
-        path = self.path
-
-        if path == '/api/user/sync':
-            uid = body.get('uid')
-            email = body.get('email')
-            display_name = body.get('display_name')
-            photo_url = body.get('photo_url')
-            if not uid or not email:
-                self._send_json_response(400, {"error": "Missing uid or email."})
-                return
-            user = upsert_user(uid, email, display_name, photo_url)
-            self._send_json_response(200, user)
-
-        elif path == '/api/user/settings':
-            uid = body.get('uid')
-            is_public = body.get('is_public')
-            ntfy_topic = body.get('ntfy_topic')
-            onboarded = body.get('onboarded')
-            if not uid:
-                self._send_json_response(400, {"error": "Missing uid."})
-                return
-            updated_user = update_user_settings(uid, is_public=is_public, ntfy_topic=ntfy_topic, onboarded=onboarded)
-            self._send_json_response(200, updated_user)
-
-        elif path == '/api/ntfy/test':
-            topic = body.get('ntfy_topic')
-            if not topic:
-                self._send_json_response(400, {"error": "Missing ntfy_topic."})
-                return
-            sent, err = send_user_ntfy_detailed(topic, "VESPER Alert Test", "Your ntfy push notification setup is working successfully!", tags="tada,clapper", priority="urgent")
-            if sent:
-                self._send_json_response(200, {"status": "success", "message": "Test notification sent!"})
-            else:
-                self._send_json_response(500, {"error": f"Failed to dispatch test notification to ntfy.sh: {err or 'Unknown error'}"})
-
-        elif path in ('/save-watchlist', '/api/watchlist'):
-            try:
-                # Check if bulk array or single item addition
-                if isinstance(body, list):
-                    user_id = self.headers.get('X-User-Id', 'default_user')
-                    save_watchlist(body, user_id=user_id)
-                    self._send_json_response(200, {"status": "success", "message": f"Watchlist saved for {user_id}!"})
-                else:
-                    user_id = body.get('user_id') or self.headers.get('X-User-Id', 'default_user')
-                    item = body.get('item') or body
-                    copied_from_uid = body.get('copied_from_uid')
-                    
-                    success = add_to_watchlist(item, user_id=user_id)
-                    
-                    if success:
-                        item_title = item.get('title') or item.get('name') or "Title"
-                        click_url = f"https://hydrahd.ws/index.php?menu=search&query={urllib.parse.quote(str(item_title))}"
-                        
-                        # 1. Send instant push confirmation to the user who added it
-                        try:
-                            user_obj = get_user(user_id)
-                            user_topic = (user_obj.get('ntfy_topic') if user_obj else None) or f"vesper-{str(user_id)[:8]}"
-                            if user_topic:
-                                send_user_ntfy(
-                                    user_topic,
-                                    "Added to Watchlist",
-                                    f"🎬 '{item_title}' is now in your watchlist!",
-                                    tags="clapper,movie_camera",
-                                    priority="urgent",
-                                    click_url=click_url
-                                )
-                        except Exception as e_user_ntfy:
-                            print("[NOTICE] User watchlist push notification error:", e_user_ntfy)
-
-                        # 2. Notify original owner if copied from another user's watchlist
-                        if copied_from_uid:
-                            try:
-                                original_user = get_user(copied_from_uid)
-                                copier_user = get_user(user_id)
-                                copier_name = (copier_user.get('display_name') if copier_user else None) or "A friend"
-                                orig_topic = (original_user.get('ntfy_topic') if original_user else None) or f"vesper-{str(copied_from_uid)[:8]}"
-                                if orig_topic:
-                                    send_user_ntfy(
-                                        orig_topic,
-                                        "Watchlist Activity",
-                                        f"✨ '{copier_name}' added '{item_title}' from your watchlist into theirs!",
-                                        tags="sparkles,clapper",
-                                        priority="urgent"
-                                    )
-                            except Exception as e_ntfy:
-                                print("[NOTICE] Friend copy push notification error:", e_ntfy)
-
-                        self._send_json_response(200, {"status": "success", "message": "Item added to watchlist."})
-                    else:
-                        self._send_json_response(500, {"error": "Failed to add item to watchlist."})
-            except Exception as e:
-                print("[ERROR] /api/watchlist POST failed:", e)
-                self._send_json_response(500, {"error": str(e)})
-
-        elif path == '/api/watchlist/remove':
-            user_id = body.get('user_id') or self.headers.get('X-User-Id', 'default_user')
-            tmdb_id = body.get('tmdb_id')
-            if not tmdb_id:
-                self._send_json_response(400, {"error": "Missing tmdb_id."})
-                return
-            success = remove_from_watchlist(tmdb_id, user_id=user_id)
-            if success:
-                self._send_json_response(200, {"status": "success", "message": "Item removed from watchlist."})
-            else:
-                self._send_json_response(500, {"error": "Failed to remove item."})
-
-        elif path == '/api/connections':
-            requester_id = body.get('requester_id')
-            receiver_id = body.get('receiver_id')
-            action = body.get('action', 'request')
-            if not requester_id or not receiver_id:
-                self._send_json_response(400, {"error": "Missing requester_id or receiver_id."})
-                return
-            success = manage_connection(requester_id, receiver_id, action)
-            if success and action == "request":
-                try:
-                    receiver = get_user(receiver_id)
-                    requester = get_user(requester_id)
-                    req_name = (requester.get('display_name') if requester else None) or "A user"
-                    rec_name = (receiver.get('display_name') if receiver else None) or "User"
-                    rec_topic = (receiver.get('ntfy_topic') if receiver else None) or f"vesper-{str(receiver_id)[:8]}"
-                    req_topic = (requester.get('ntfy_topic') if requester else None) or f"vesper-{str(requester_id)[:8]}"
-
-                    # Alert receiver
-                    if rec_topic:
-                        send_user_ntfy(
-                            rec_topic,
-                            "New Friend Connection",
-                            f"🤝 '{req_name}' added you as a friend on VESPER!",
-                            tags="handshake,busts_in_silhouette",
-                            priority="urgent"
-                        )
-                    # Alert requester confirmation
-                    if req_topic and req_topic != rec_topic:
-                        send_user_ntfy(
-                            req_topic,
-                            "Friend Connected",
-                            f"🤝 You connected with '{rec_name}' on VESPER!",
-                            tags="handshake,clapper",
-                            priority="urgent"
-                        )
-                except Exception as e_conn:
-                    print("[NOTICE] Connection push notification error:", e_conn)
-            self._send_json_response(200, {"status": "success", "message": "Connection updated."})
-
-        elif path == '/api/ratings':
-            user_id = body.get('user_id')
-            tmdb_id = body.get('tmdb_id')
-            score = body.get('score')
-            review = body.get('review', '')
-            media_title = body.get('media_title', 'Media')
-            if not user_id or not tmdb_id or score is None:
-                self._send_json_response(400, {"error": "Missing user_id, tmdb_id, or score."})
-                return
-            success = add_rating(user_id, tmdb_id, score, review)
-            if success:
-                try:
-                    user_obj = get_user(user_id)
-                    user_topic = (user_obj.get('ntfy_topic') if user_obj else None) or f"vesper-{str(user_id)[:8]}"
-                    if user_topic:
-                        send_user_ntfy(
-                            user_topic,
-                            "Rating Saved",
-                            f"⭐ Rated '{media_title}': {score}/5 stars",
-                            tags="star,clapper",
-                            priority="urgent"
-                        )
-                except Exception as e_r:
-                    print("[NOTICE] Rating push notification error:", e_r)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-
-        elif path == '/api/comments':
-            user_id = body.get('user_id')
-            tmdb_id = body.get('tmdb_id')
-            content = body.get('content')
-            target_user_id = body.get('target_user_id')
-            parent_id = body.get('parent_id')
-            media_title = body.get('media_title', 'Media')
-            if not user_id or not tmdb_id or not content:
-                self._send_json_response(400, {"error": "Missing user_id, tmdb_id, or content."})
-                return
-            success = add_comment(user_id, tmdb_id, content, target_user_id=target_user_id, parent_id=parent_id)
-            if success:
-                try:
-                    commenter = get_user(user_id)
-                    c_name = commenter.get('display_name') if commenter else "Someone"
-                    if parent_id:
-                        parent_comm = get_comment(parent_id)
-                        if parent_comm and parent_comm.get('user_id') != user_id:
-                            parent_user = get_user(parent_comm['user_id'])
-                            parent_topic = (parent_user.get('ntfy_topic') if parent_user else None) or f"vesper-{str(parent_comm['user_id'])[:8]}"
-                            if parent_topic:
-                                send_user_ntfy(
-                                    parent_topic,
-                                    f"New Reply from {c_name}",
-                                    f"{c_name} replied: \"{content[:60]}\"",
-                                    tags="speech_balloon,clapper",
-                                    priority="urgent"
-                                )
-                    elif target_user_id and target_user_id != user_id:
-                        target_user = get_user(target_user_id)
-                        target_topic = (target_user.get('ntfy_topic') if target_user else None) or f"vesper-{str(target_user_id)[:8]}"
-                        if target_topic:
-                            send_user_ntfy(
-                                target_topic,
-                                f"New Comment from {c_name}",
-                                f"{c_name} commented on {media_title}: \"{content[:60]}\"",
-                                tags="speech_balloon,clapper",
-                                priority="urgent"
-                            )
-                except Exception as e_comm:
-                    print("[NOTICE] Comment push notification error:", e_comm)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-
-        elif path == '/api/ratings/delete':
-            user_id = body.get('user_id')
-            rating_id = body.get('rating_id')
-            if not user_id or not rating_id:
-                self._send_json_response(400, {"error": "Missing user_id or rating_id."})
-                return
-            success = delete_rating(rating_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-
-        elif path == '/api/comments/delete':
-            user_id = body.get('user_id')
-            comment_id = body.get('comment_id')
-            if not user_id or not comment_id:
-                self._send_json_response(400, {"error": "Missing user_id or comment_id."})
-                return
-            success = delete_comment(comment_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-
-        elif path == '/api/reminders':
-            user_id = body.get('user_id')
-            tmdb_id = body.get('tmdb_id')
-            media_title = body.get('media_title')
-            media_type = body.get('media_type', 'movie')
-            poster_path = body.get('poster_path', '')
-            remind_at = body.get('remind_at')
-            note = body.get('note', '')
-
-            if not user_id or not tmdb_id or not media_title or not remind_at:
-                self._send_json_response(400, {"error": "Missing required fields (user_id, tmdb_id, media_title, remind_at)."})
-                return
-
-            res = add_custom_reminder(user_id, tmdb_id, media_title, media_type, poster_path, remind_at, note)
-            if res:
-                try:
-                    user_obj = get_user(user_id)
-                    user_topic = (user_obj.get('ntfy_topic') if user_obj else None) or f"vesper-{str(user_id)[:8]}"
-                    if user_topic:
-                        send_user_ntfy(
-                            user_topic,
-                            "Watch Reminder Scheduled",
-                            f"⏰ Reminder set for '{media_title}' at {remind_at}",
-                            tags="alarm_clock,clapper",
-                            priority="urgent"
-                        )
-                except Exception as e_rem:
-                    print("[NOTICE] Reminder creation push notification error:", e_rem)
-                self._send_json_response(200, res)
-            else:
-                self._send_json_response(500, {"error": "Failed to create reminder."})
-
-        elif path == '/api/reminders/delete':
-            user_id = body.get('user_id')
-            reminder_id = body.get('reminder_id')
-            if not user_id or not reminder_id:
-                self._send_json_response(400, {"error": "Missing user_id or reminder_id."})
-                return
-            success = delete_custom_reminder(reminder_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-
-        elif path == '/api/check-releases':
-            try:
-                from checker import check_releases
-                threading.Thread(target=check_releases, daemon=True).start()
-                self._send_json_response(200, {"status": "success", "message": "Release check started in background."})
-            except Exception as e:
-                self._send_json_response(500, {"error": f"Failed to run release checker: {e}"})
-
-        else:
-            self._send_json_response(404, {"error": "Endpoint not found."})
+        self._handle(POST_ROUTES)
 
     def do_DELETE(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        query_params = urllib.parse.parse_qs(parsed.query)
+        self._handle(DELETE_ROUTES)
 
-        if path == '/api/watchlist':
-            user_id = query_params.get('user_id', ['default_user'])[0]
-            tmdb_id = query_params.get('tmdb_id', [''])[0]
-            if not tmdb_id:
-                self._send_json_response(400, {"error": "Missing tmdb_id query parameter."})
-                return
-            success = remove_from_watchlist(tmdb_id, user_id=user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-        elif path == '/api/ratings':
-            user_id = query_params.get('user_id', [''])[0]
-            rating_id = query_params.get('rating_id', [''])[0]
-            if not user_id or not rating_id:
-                self._send_json_response(400, {"error": "Missing user_id or rating_id parameter."})
-                return
-            success = delete_rating(rating_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-        elif path == '/api/comments':
-            user_id = query_params.get('user_id', [''])[0]
-            comment_id = query_params.get('comment_id', [''])[0]
-            if not user_id or not comment_id:
-                self._send_json_response(400, {"error": "Missing user_id or comment_id parameter."})
-                return
-            success = delete_comment(comment_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-        elif path == '/api/reminders':
-            user_id = query_params.get('user_id', [''])[0]
-            reminder_id = query_params.get('reminder_id', [''])[0]
-            if not user_id or not reminder_id:
-                self._send_json_response(400, {"error": "Missing user_id or reminder_id parameter."})
-                return
-            success = delete_custom_reminder(reminder_id, user_id)
-            self._send_json_response(200, {"status": "success" if success else "error"})
-        else:
-            self._send_json_response(404, {"error": "Endpoint not found."})
+    # --- Titles (no sign-in needed) ---
+
+    def _tmdb(self, path, **params):
+        try:
+            return tmdb_get(path, **params)
+        except Exception as e:
+            print(f"[TMDB ERROR] {path}: {type(e).__name__}")
+            raise HttpError(502, "The movie database isn't responding. Please try again.")
+
+    def discover(self, me, q):
+        path, media_type = DISCOVER_PATHS.get(q.get('category'), ('trending/all/week', None))
+        data = self._tmdb(path)
+        if media_type:
+            for item in data.get('results', []):
+                item.setdefault('media_type', media_type)
+        return data
+
+    def search(self, me, q):
+        return self._tmdb('search/multi', query=require(q.get('query'), "Missing search query."))
+
+    def details(self, me, q):
+        media_type, media_id = require_media_type(q.get('type', 'movie')), require_id(q.get('id'), 'id')
+        return self._tmdb(f"{media_type}/{media_id}", append_to_response="credits,release_dates,recommendations")
+
+    def recommendations(self, me, q):
+        media_type, media_id = require_media_type(q.get('type', 'movie')), require_id(q.get('id'), 'id')
+        return self._tmdb(f"{media_type}/{media_id}/recommendations")
+
+    # --- Service checks ---
+
+    def db_status(self, me, q):
+        status = get_db_status()
+        if not status.get('connected'):
+            raise HttpError(503, "Database is unavailable.")
+        return {"connected": True, "engine": status["engine"]}
+
+    def cron(self, me, q):
+        # Safe to leave open: alerts are only ever sent once, and checks don't overlap
+        reminders_sent = process_pending_reminders()
+        run_release_check()
+        return {"status": "success", "reminders_sent": reminders_sent}
+
+    # --- Account ---
+
+    def sync_user(self, me, body):
+        email = me['email'] or ''
+        user = upsert_user(me['uid'], email, me['name'] or email.split('@')[0] or 'Vesper user', me['picture'])
+        if not user:
+            raise HttpError(500, "Could not load your account.")
+        return user
+
+    def profile(self, me, q):
+        user = get_user(me['uid'])
+        if not user:
+            raise HttpError(404, "User not found.")
+        return user
+
+    def settings(self, me, body):
+        topic = body.get('ntfy_topic')
+        if topic and not ntfy.valid_topic(topic):
+            raise HttpError(400, "Topics can use letters, numbers, - and _ (64 at most).")
+        user = update_user_settings(me['uid'], is_public=body.get('is_public'), ntfy_topic=topic,
+                                    onboarded=body.get('onboarded'))
+        if not user:
+            raise HttpError(404, "User not found.")
+        return user
+
+    def test_push(self, me, body):
+        topic = body.get('ntfy_topic')
+        if not ntfy.valid_topic(topic):
+            raise HttpError(400, "Missing or invalid topic.")
+        if not ntfy.send(topic, "VESPER Alert Test", "Your push notifications are working!", tags="tada,clapper"):
+            raise HttpError(502, "Could not reach ntfy.")
+        return {"status": "success"}
+
+    # --- Watchlist ---
+
+    def watchlist(self, me, q):
+        owner = q.get('user_id') or me['uid']
+        if not can_view_watchlist(me['uid'], owner):
+            raise HttpError(403, "This watchlist is private.")
+        return load_watchlist(owner)
+
+    def add_title(self, me, body):
+        item = body.get('item')
+        if not isinstance(item, dict):
+            raise HttpError(400, "Missing item.")
+        require_id(item.get('tmdb_id'), 'tmdb_id')
+        if not add_to_watchlist(item, user_id=me['uid']):
+            raise HttpError(500, "Could not add this title.")
+
+        owner_id = body.get('copied_from_uid')
+        if owner_id and owner_id != me['uid'] and can_view_watchlist(me['uid'], owner_id):
+            title = item.get('title') or "a title"
+            notify(get_user(owner_id), "Watchlist Activity",
+                   f"✨ '{display_name(get_user(me['uid']))}' added '{title}' from your watchlist into theirs!",
+                   "sparkles,clapper")
+        return {"status": "success"}
+
+    def remove_title(self, me, q):
+        if not remove_from_watchlist(require_id(q.get('tmdb_id'), 'tmdb_id'), user_id=me['uid']):
+            raise HttpError(500, "Could not remove this title.")
+        return {"status": "success"}
+
+    # --- Friends ---
+
+    def find_users(self, me, q):
+        return get_public_users(current_uid=me['uid'], query=q.get('query'))
+
+    def connections(self, me, q):
+        return get_user_connections(me['uid'])
+
+    def change_connection(self, me, body):
+        other = require(body.get('receiver_id'), "Missing receiver_id.")
+        action = body.get('action', 'request')
+        if action not in ('request', 'remove'):
+            raise HttpError(400, "Unknown action.")
+        already_friends = are_connected(me['uid'], other)
+        if not manage_connection(me['uid'], other, action):
+            raise HttpError(403, "This person can't be added.")
+        if action == 'request' and not already_friends:
+            notify(get_user(other), "New Friend Connection",
+                   f"🤝 '{display_name(get_user(me['uid']))}' added you as a friend on VESPER!",
+                   "handshake,busts_in_silhouette")
+        return {"status": "success"}
+
+    # --- Ratings and comments ---
+
+    def ratings(self, me, q):
+        return get_ratings(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'))
+
+    def add_rating(self, me, body):
+        tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
+        try:
+            score = float(body.get('score'))
+        except (TypeError, ValueError):
+            raise HttpError(400, "Missing score.")
+        if not 0 < score <= 5:
+            raise HttpError(400, "Score must be between 1 and 5.")
+        if not add_rating(me['uid'], tmdb_id, body['score'], body.get('review', '')):
+            raise HttpError(500, "Could not save your rating.")
+        return {"status": "success"}
+
+    def remove_rating(self, me, q):
+        return {"status": "success" if delete_rating(require_id(q.get('rating_id'), 'rating_id'), me['uid']) else "error"}
+
+    def comments(self, me, q):
+        return get_comments(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'))
+
+    def add_comment(self, me, body):
+        tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
+        content = str(require(body.get('content'), "Missing content."))
+        target_id, parent_id = body.get('target_user_id'), body.get('parent_id')
+        if not add_comment(me['uid'], tmdb_id, content, target_user_id=target_id, parent_id=parent_id):
+            raise HttpError(500, "Could not post your comment.")
+
+        name = display_name(get_user(me['uid']))
+        if parent_id:
+            parent = get_comment(parent_id)
+            if parent and parent['user_id'] != me['uid']:
+                notify(get_user(parent['user_id']), f"New Reply from {name}",
+                       f"{name} replied: \"{content[:60]}\"", "speech_balloon,clapper")
+        elif target_id and target_id != me['uid'] and can_view_watchlist(me['uid'], target_id):
+            notify(get_user(target_id), f"New Comment from {name}",
+                   f"{name} commented on {body.get('media_title') or 'a title'}: \"{content[:60]}\"",
+                   "speech_balloon,clapper")
+        return {"status": "success"}
+
+    def remove_comment(self, me, q):
+        return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
+
+    def activity(self, me, q):
+        activity = get_user_activity(me['uid'])
+        for entry in activity['ratings'] + activity['comments']:
+            if not entry.get('title') or not entry.get('poster_path'):
+                brief = get_media_brief(entry['tmdb_id'], entry.get('type') or 'movie')
+                for key in ('title', 'poster_path', 'type'):
+                    entry[key] = entry.get(key) or brief[key]
+        return activity
+
+    # --- Reminders ---
+
+    def reminders(self, me, q):
+        return get_user_reminders(me['uid'])
+
+    def add_reminder(self, me, body):
+        tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
+        title = require(body.get('media_title'), "Missing media_title.")
+        try:
+            reminder = add_custom_reminder(
+                me['uid'], tmdb_id, title, require_media_type(body.get('media_type', 'movie')),
+                body.get('poster_path', ''), require(body.get('remind_at'), "Missing remind_at."), body.get('note', ''))
+        except ValueError:
+            raise HttpError(400, "That date and time isn't valid.")
+        if not reminder:
+            raise HttpError(500, "Could not set your reminder.")
+        return reminder
+
+    def edit_reminder(self, me, body):
+        reminder_id = require_id(body.get('reminder_id'), 'reminder_id')
+        try:
+            updated = update_custom_reminder(reminder_id, me['uid'], require(body.get('remind_at'), "Missing remind_at."),
+                                             body.get('note', ''))
+        except ValueError:
+            raise HttpError(400, "That date and time isn't valid.")
+        if not updated:
+            raise HttpError(404, "Reminder not found.")
+        return {"status": "success"}
+
+    def remove_reminder(self, me, q):
+        done = delete_custom_reminder(require_id(q.get('reminder_id'), 'reminder_id'), me['uid'])
+        return {"status": "success" if done else "error"}
+
+
+# path: (handler, open to people who aren't signed in)
+GET_ROUTES = {
+    '/api/discover': (CustomHandler.discover, True),
+    '/api/search': (CustomHandler.search, True),
+    '/api/details': (CustomHandler.details, True),
+    '/api/recommendations': (CustomHandler.recommendations, True),
+    '/api/db-status': (CustomHandler.db_status, True),
+    '/api/cron/check': (CustomHandler.cron, True),
+    '/api/cron/trigger': (CustomHandler.cron, True),
+    '/api/user/profile': (CustomHandler.profile, False),
+    '/api/user/activity': (CustomHandler.activity, False),
+    '/api/users/search': (CustomHandler.find_users, False),
+    '/api/connections': (CustomHandler.connections, False),
+    '/api/watchlist': (CustomHandler.watchlist, False),
+    '/api/ratings': (CustomHandler.ratings, False),
+    '/api/comments': (CustomHandler.comments, False),
+    '/api/reminders': (CustomHandler.reminders, False),
+}
+POST_ROUTES = {
+    '/api/user/sync': (CustomHandler.sync_user, False),
+    '/api/user/settings': (CustomHandler.settings, False),
+    '/api/ntfy/test': (CustomHandler.test_push, False),
+    '/api/watchlist': (CustomHandler.add_title, False),
+    '/api/watchlist/remove': (CustomHandler.remove_title, False),
+    '/api/connections': (CustomHandler.change_connection, False),
+    '/api/ratings': (CustomHandler.add_rating, False),
+    '/api/ratings/delete': (CustomHandler.remove_rating, False),
+    '/api/comments': (CustomHandler.add_comment, False),
+    '/api/comments/delete': (CustomHandler.remove_comment, False),
+    '/api/reminders': (CustomHandler.add_reminder, False),
+    '/api/reminders/update': (CustomHandler.edit_reminder, False),
+    '/api/reminders/delete': (CustomHandler.remove_reminder, False),
+}
+DELETE_ROUTES = {
+    '/api/watchlist': (CustomHandler.remove_title, False),
+    '/api/ratings': (CustomHandler.remove_rating, False),
+    '/api/comments': (CustomHandler.remove_comment, False),
+    '/api/reminders': (CustomHandler.remove_reminder, False),
+}
+
 
 def process_pending_reminders():
     sent_count = 0
-    try:
-        due_reminders = get_due_reminders()
-        for rem in due_reminders:
+    for rem in get_due_reminders():
+        # The key includes the time, so an edited reminder can go out again
+        key = f"reminder:{rem['id']}:{rem['remind_at']}"
+        try:
+            if not claim_alert(rem['user_id'], key):
+                continue
             user = get_user(rem['user_id'])
-            if user and user.get('ntfy_topic'):
-                topic = user['ntfy_topic'].strip()
-                title = f"⏰ Time to Watch: {rem['media_title']}"
-                msg = rem['note'] if rem.get('note') else f"Your scheduled watch reminder for '{rem['media_title']}' is here! Enjoy the show."
-                mtype = rem.get('media_type', 'movie')
-                click_url = f"https://hydrahd.ws/index.php?menu=search&query={urllib.parse.quote(rem['media_title'])}"
-                send_user_ntfy(
-                    ntfy_topic=topic,
-                    title=title,
-                    message=msg,
-                    tags="alarm_clock,movie_camera",
-                    priority="urgent",
-                    click_url=click_url
-                )
+            delivered = bool(user and user.get('ntfy_topic')) and ntfy.send(
+                user['ntfy_topic'],
+                f"⏰ Time to Watch: {rem['media_title']}",
+                rem.get('note') or f"Your scheduled watch reminder for '{rem['media_title']}' is here! Enjoy the show.",
+                tags="alarm_clock,movie_camera",
+            )
+            if delivered:
+                mark_reminder_sent(rem['id'])
                 sent_count += 1
-                print(f"[REMINDER SENT] Sent watch reminder to '{topic}' for {rem['media_title']}")
-            mark_reminder_sent(rem['id'])
-    except Exception as e:
-        print("[REMINDERS PROCESS ERROR]:", e)
+            else:
+                release_alert(rem['user_id'], key)
+        except Exception as e:
+            print(f"[REMINDER ERROR] {rem['id']}: {type(e).__name__}")
     return sent_count
+
+
+def run_release_check():
+    """Check releases, unless a check is already running."""
+    if not _release_check_lock.acquire(blocking=False):
+        return
+    try:
+        from checker import check_releases
+        check_releases()
+    finally:
+        _release_check_lock.release()
+
 
 def start_release_checker_daemon():
     def _checker_loop():
         time.sleep(3)
         while True:
             try:
-                print("[DAEMON] Running scheduled VESPER release countdown check...")
-                from checker import check_releases
-                check_releases()
+                run_release_check()
             except Exception as e:
-                print("[DAEMON ERROR] Release check error:", e)
-            # Repeat every 6 hours
+                print(f"[DAEMON ERROR] Release check: {type(e).__name__}")
             time.sleep(6 * 3600)
 
     def _reminders_loop():
         time.sleep(2)
         while True:
-            process_pending_reminders()
-            # Check every 20 seconds
+            try:
+                process_pending_reminders()
+            except Exception as e:
+                print(f"[DAEMON ERROR] Reminders: {type(e).__name__}")
             time.sleep(20)
 
-    t1 = threading.Thread(target=_checker_loop, daemon=True)
-    t1.start()
+    threading.Thread(target=_checker_loop, daemon=True).start()
+    threading.Thread(target=_reminders_loop, daemon=True).start()
 
-    t2 = threading.Thread(target=_reminders_loop, daemon=True)
-    t2.start()
+
+def make_server(host, port):
+    return http.server.ThreadingHTTPServer((host, port), CustomHandler)
+
 
 if __name__ == "__main__":
+    init_db()
     print(f"UI & Database Server running at: http://localhost:{PORT}")
     print("Press Ctrl+C to stop.")
-
     start_release_checker_daemon()
-
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", PORT), CustomHandler) as httpd:
-        httpd.serve_forever()
-
+    make_server("", PORT).serve_forever()

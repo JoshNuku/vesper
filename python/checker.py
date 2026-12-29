@@ -9,6 +9,7 @@ if hasattr(sys.stdout, 'reconfigure'):
     except Exception:
         pass
 
+import ntfy
 from db import init_db, load_watchlist, get_connection, claim_alert, release_alert
 
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
@@ -17,30 +18,7 @@ DEFAULT_NTFY_TOPIC = os.getenv("NTFY_TOPIC", "vesper-cinema-updates")
 SEND_TEST = os.getenv("SEND_TEST", "").lower() in ("true", "1", "yes") or "--test" in sys.argv
 
 def send_push_notification(title: str, message_body: str, topic: str = DEFAULT_NTFY_TOPIC, priority: str = "urgent", tags: str = "clapper,tv"):
-    if not topic:
-        topic = DEFAULT_NTFY_TOPIC
-    url = f"https://ntfy.sh/{topic}"
-    
-    try:
-        response = requests.post(
-            url,
-            data=message_body.encode("utf-8"),
-            headers={
-                "Title": f"Release Alert: {title}",
-                "Priority": priority,
-                "Tags": tags
-            },
-            timeout=10
-        )
-        if response.status_code == 200:
-            print(f"[SUCCESS] Push notification sent to ntfy.sh/{topic} for: '{title}'")
-            return True
-        else:
-            print(f"[ERROR] Failed to send push notification to ntfy.sh/{topic}: HTTP {response.status_code}")
-            return False
-    except Exception as e:
-        print(f"[ERROR] Exception sending push notification to {topic}: {e}")
-        return False
+    return ntfy.send(topic or DEFAULT_NTFY_TOPIC, f"Release Alert: {title}", message_body, tags=tags, priority=priority)
 
 def calculate_days_until(target_date_str: str):
     try:
