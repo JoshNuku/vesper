@@ -49,3 +49,10 @@ class PrivacyTest(DbTestCase):
         user = self.add_user("old", "Ann", public=False)
         self.assertEqual((user["display_name"], user["is_public"]), ("Ann", False))
         self.assertNotIn("ntfy_topic", user)
+
+    def test_a_database_from_before_countries_is_upgraded(self):
+        self.add_user("old", "Ann")
+        db._query("ALTER TABLE users DROP COLUMN country;", ())
+        db.init_db()
+        self.assertIsNone(db.get_user("old")["country"])
+        self.assertEqual(db.update_user_settings("old", country="GH")["country"], "GH")

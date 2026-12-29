@@ -66,6 +66,7 @@ function initFirebase() {
 function rememberUser(user) {
   currentUser = user;
   localStorage.setItem('vesper_current_user', JSON.stringify(user));
+  if (user.country) localStorage.setItem('vesper_country', user.country);
 }
 
 async function startSession() {
@@ -73,7 +74,7 @@ async function startSession() {
     const res = await apiFetch('/api/user/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}'
+      body: JSON.stringify({ country: watchCountry() })
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     rememberUser(await res.json());
@@ -1006,10 +1007,13 @@ function renderWatchSection(details) {
       <span>Availability data from JustWatch</span>
     </p>
   `;
-  document.getElementById('watchCountrySelect').onchange = (e) => {
-    localStorage.setItem('vesper_country', e.target.value);
+  document.getElementById('watchCountrySelect').onchange = async (e) => {
+    const code = e.target.value;
+    const name = e.target.selectedOptions[0].textContent;
+    localStorage.setItem('vesper_country', code);
     renderWatchSection(details);
     document.getElementById('watchCountrySelect').focus();
+    if (currentUser && await saveSettings({ country: code })) showNotice(`Film alerts now use release dates for ${name}`);
   };
 }
 

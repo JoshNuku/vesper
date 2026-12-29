@@ -82,6 +82,29 @@ class SignInTest(ServerTestCase):
         self.assertEqual(db.get_user("ann")["email"], "ann@example.test")
 
 
+class CountryTest(ServerTestCase):
+    def test_sync_fills_in_a_missing_country_but_keeps_a_chosen_one(self):
+        self.assertEqual(self.call("POST", "/api/user/sync", {"country": "GH"}, "ann")[1]["country"], "GH")
+        self.call("POST", "/api/user/settings", {"country": "GB"}, "ann")
+        self.assertEqual(self.call("POST", "/api/user/sync", {"country": "GH"}, "ann")[1]["country"], "GB")
+        self.assertEqual(self.call("POST", "/api/user/settings", {"is_public": False}, "ann")[1]["country"], "GB")
+
+    def test_anything_but_a_country_code_is_ignored(self):
+        for bad in ("gb", "GBR", "", 5, None, ["GB"], "G\u0392", "GB\n"):
+            self.assertIsNone(self.call("POST", "/api/user/sync", {"country": bad}, "ann")[1]["country"], bad)
+            self.assertEqual(self.call("POST", "/api/user/settings", {"country": bad}, "ann")[0], 200, bad)
+            self.assertIsNone(db.get_user("ann")["country"])
+
+    def test_coming_up_uses_my_country(self):
+        db.add_to_watchlist({"tmdb_id": 5, "title": "Film", "type": "movie"}, "ann")
+        db.update_user_settings("ann", country="GB")
+        server.titles.clear_cache()
+        day = lambda n: str((datetime.now(timezone.utc) + timedelta(days=n)).date())
+        self.tmdb.return_value = {"release_dates": {"results": [
+            {"iso_3166_1": c, "release_dates": [{"type": 3, "release_date": day(n)}]} for c, n in (("US", 2), ("GB", 9))]}}
+        self.assertEqual(self.call("GET", "/api/upcoming", user="ann")[1][0]["date"], day(9))
+
+
 class IsolationTest(ServerTestCase):
     def test_nobody_can_act_as_someone_else(self):
         as_ann = {"user_id": "ann", "uid": "ann", "requester_id": "ann"}

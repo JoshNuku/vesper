@@ -11,7 +11,8 @@ MAX_SEEDS = 5
 MAX_SUGGESTIONS = 20
 UNRATED_SCORE = 3
 # TMDB release types: 2 and 3 are cinemas (limited and wide), 4 is digital
-MOVIE_RELEASES = {2: "In cinemas (US)", 3: "In cinemas (US)", 4: "Digital release (US)"}
+RELEASE_KINDS = {2: "cinema", 3: "cinema", 4: "digital"}
+LABELS = {"cinema": "In cinemas", "digital": "Digital release"}
 
 _dates_cache = {}
 
@@ -24,13 +25,21 @@ def clear_cache():
     _dates_cache.clear()
 
 
-def _movie_dates(details):
-    for country in (details.get("release_dates") or {}).get("results", []):
-        if country.get("iso_3166_1") == "US":
-            return [(r["release_date"][:10], MOVIE_RELEASES[r["type"]])
-                    for r in country.get("release_dates", [])
-                    if r.get("type") in MOVIE_RELEASES and r.get("release_date")]
+def movie_releases(results, country):
+    """(kind, date, country) for one country, or for the US if it lists none."""
+    for code in (country, "US"):
+        listed = [r for entry in results if entry.get("iso_3166_1") == code
+                  for r in entry.get("release_dates", []) if r.get("type") in RELEASE_KINDS and r.get("release_date")]
+        if listed:
+            wide = any(r["type"] == 3 for r in listed)
+            return [(RELEASE_KINDS[r["type"]], r["release_date"][:10], code)
+                    for r in listed if not (wide and r["type"] == 2)]
     return []
+
+
+def mark_country(label, code, wanted):
+    """Say so when the date is not from the person's own country."""
+    return label if code == wanted else f"{label} ({code})"
 
 
 def _episode_dates(details):
@@ -40,19 +49,27 @@ def _episode_dates(details):
     return [(episode["air_date"], f"Season {episode.get('season_number')}, episode {episode.get('episode_number')}")]
 
 
-def _release_dates(item, get):
+def _release_info(item, get):
+    """What TMDB says: (date, label) pairs for a show, every country's dates for a film."""
     kind = "tv" if item.get("type") == "tv" else "movie"
     key = (kind, item["tmdb_id"])
     saved = _dates_cache.get(key)
     if saved and time.monotonic() < saved[0]:
         return saved[1]
     if kind == "tv":
-        dates = _episode_dates(get(f"tv/{item['tmdb_id']}"))
+        info = _episode_dates(get(f"tv/{item['tmdb_id']}"))
     else:
-        dates = _movie_dates(get(f"movie/{item['tmdb_id']}", append_to_response="release_dates"))
-    dates = [(date.fromisoformat(day), label) for day, label in dates]
-    _dates_cache[key] = (time.monotonic() + CACHE_SECONDS, dates)
-    return dates
+        details = get(f"movie/{item['tmdb_id']}", append_to_response="release_dates")
+        info = (details.get("release_dates") or {}).get("results", [])
+    _dates_cache[key] = (time.monotonic() + CACHE_SECONDS, info)
+    return info
+
+
+def _release_dates(item, get, country):
+    dates = _release_info(item, get)
+    if item.get("type") != "tv":
+        dates = [(day, mark_country(LABELS[kind], code, country)) for kind, day, code in movie_releases(dates, country)]
+    return [(date.fromisoformat(day), label) for day, label in dates]
 
 
 def _try_each(work, items):
@@ -69,11 +86,11 @@ def _try_each(work, items):
         return list(pool.map(attempt, items))
 
 
-def upcoming(items, get, today):
+def upcoming(items, get, today, country=None):
     """Each title's next release within the window, soonest first."""
     first, last = today, today + timedelta(days=UPCOMING_DAYS)
     found = []
-    for item, dates in zip(items, _try_each(lambda i: _release_dates(i, get), items)):
+    for item, dates in zip(items, _try_each(lambda i: _release_dates(i, get, country), items)):
         due = [(day, label) for day, label in dates or [] if first <= day <= last]
         if due:
             day, label = min(due)

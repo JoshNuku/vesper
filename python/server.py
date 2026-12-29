@@ -101,6 +101,10 @@ def optional_media_type(value):
     return value if value in ('movie', 'tv') else None
 
 
+def optional_country(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Z]{2}", value) else None
+
+
 def require_media_type(value):
     if value not in ('movie', 'tv'):
         raise HttpError(400, "Type must be movie or tv.")
@@ -239,6 +243,9 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         user = upsert_user(me['uid'], email, me['name'] or email.split('@')[0] or 'Vesper user', me['picture'])
         if not user:
             raise HttpError(500, "Could not load your account.")
+        guess = optional_country(body.get('country'))
+        if guess and not user['country']:
+            user = update_user_settings(me['uid'], country=guess) or user
         return user
 
     def profile(self, me, q):
@@ -248,7 +255,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return user
 
     def settings(self, me, body):
-        user = update_user_settings(me['uid'], is_public=body.get('is_public'), onboarded=body.get('onboarded'))
+        user = update_user_settings(me['uid'], is_public=body.get('is_public'), onboarded=body.get('onboarded'),
+                                    country=optional_country(body.get('country')))
         if not user:
             raise HttpError(404, "User not found.")
         return user
@@ -293,7 +301,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return load_watchlist(owner)
 
     def upcoming(self, me, q):
-        return titles.upcoming(load_watchlist(me['uid']), tmdb_get, datetime.now(timezone.utc).date())
+        return titles.upcoming(load_watchlist(me['uid']), tmdb_get, datetime.now(timezone.utc).date(),
+                               (get_user(me['uid']) or {}).get('country'))
 
     def for_you(self, me, q):
         scores = {r['tmdb_id']: r['score'] or titles.UNRATED_SCORE for r in get_ratings(user_id=me['uid'])}

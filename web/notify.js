@@ -122,7 +122,7 @@ async function sendTestNotification() {
 
 const PUSH_COPY = {
   on: ['Notifications are on', 'Vesper tells this device about releases, reminders and friends.'],
-  off: ['Notifications are off', 'Get told 7, 3 and 1 day before a release, on the day, and when friends reply.'],
+  off: ['Notifications are off', "Get told a week before a film or new season, on the day it's out, and when friends reply."],
   blocked: ['Notifications are blocked', "Allow them for this site in your browser's settings, then come back."],
   'install-first': ['Add Vesper to your Home Screen', 'On iPhone, tap Share, then Add to Home Screen. Open Vesper from there to turn on notifications.'],
   unsupported: ["This browser can't show notifications", 'Your alerts are still kept in Vesper, under the bell.']

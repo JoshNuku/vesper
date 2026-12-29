@@ -1729,6 +1729,13 @@ input:focus {
   white-space: nowrap;
 }
 
+.logo-mark {
+  flex-shrink: 0;
+  width: 36px;
+  height: 27px;
+  color: var(--g-text);
+}
+
 .header-actions > * {
   display: flex;
 }
@@ -2899,7 +2906,7 @@ label.setting-row {
     box-shadow: none;
   }
 
-  .header-brand {
+  .app-title {
     display: none;
   }
 
@@ -2959,8 +2966,11 @@ label.setting-row {
   }
 
   .header-brand {
-    display: block;
     padding: 0 1rem;
+  }
+
+  .app-title {
+    display: block;
   }
 
   .nav-tab,
@@ -3116,7 +3126,6 @@ body:has(#landingPage[style*="block"]) {
   font-weight: 600;
 }
 
-.landing-logo img,
 .landing-sample img {
   border-radius: 10px;
 }

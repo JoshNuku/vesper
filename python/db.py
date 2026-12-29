@@ -424,10 +424,12 @@ def init_db():
 
         conn.commit()
 
-        # Films and shows can share a number, so posts record which one they're about
-        for table in ("ratings", "comments"):
+        # Films and shows can share a number, so posts record which one they're about.
+        # A person's country decides which film dates they are told about.
+        for table, column in (("ratings", "media_type VARCHAR(10)"), ("comments", "media_type VARCHAR(10)"),
+                              ("users", "country VARCHAR(2)")):
             try:
-                cursor.execute(f"ALTER TABLE {table} ADD COLUMN media_type VARCHAR(10);")
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
             except Exception:
                 conn.rollback()  # already there
@@ -444,9 +446,9 @@ def get_user(uid):
         conn = get_connection()
         cursor = conn.cursor()
         if db_url:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at FROM users WHERE uid = %s;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country FROM users WHERE uid = %s;", (uid,))
         else:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at FROM users WHERE uid = ?;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country FROM users WHERE uid = ?;", (uid,))
         row = cursor.fetchone()
         conn.close()
         if not row:
@@ -464,7 +466,8 @@ def get_user(uid):
                 "photo_url": row[3],
                 "is_public": bool(row[4]),
                 "onboarded": bool(row[5]),
-                "created_at": str(row[6])
+                "created_at": str(row[6]),
+                "country": row[7]
             }
     except Exception as e:
         print("[DB ERROR] get_user failed:", e)
@@ -507,7 +510,7 @@ def upsert_user(uid, email, display_name=None, photo_url=None):
         print("[DB ERROR] upsert_user failed:", e)
         return None
 
-def update_user_settings(uid, is_public=None, onboarded=None):
+def update_user_settings(uid, is_public=None, onboarded=None, country=None):
     if not uid:
         return None
     db_url = get_db_url()
@@ -520,15 +523,16 @@ def update_user_settings(uid, is_public=None, onboarded=None):
         
         new_public = is_public if is_public is not None else user["is_public"]
         new_onboarded = onboarded if onboarded is not None else user["onboarded"]
+        new_country = country if country is not None else user["country"]
 
         if db_url:
             cursor.execute("""
-                UPDATE users SET is_public = %s, onboarded = %s WHERE uid = %s;
-            """, (new_public, new_onboarded, uid))
+                UPDATE users SET is_public = %s, onboarded = %s, country = %s WHERE uid = %s;
+            """, (new_public, new_onboarded, new_country, uid))
         else:
             cursor.execute("""
-                UPDATE users SET is_public = ?, onboarded = ? WHERE uid = ?;
-            """, (1 if new_public else 0, 1 if new_onboarded else 0, uid))
+                UPDATE users SET is_public = ?, onboarded = ?, country = ? WHERE uid = ?;
+            """, (1 if new_public else 0, 1 if new_onboarded else 0, new_country, uid))
         conn.commit()
         conn.close()
         return get_user(uid)

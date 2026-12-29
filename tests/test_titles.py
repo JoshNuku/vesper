@@ -26,14 +26,14 @@ class UpcomingTest(unittest.TestCase):
     def setUp(self):
         titles.clear_cache()
 
-    def run_with(self, items, data):
+    def run_with(self, items, data, country=None):
         def get(path, **params):
             result = data[path]
             if isinstance(result, Exception):
                 raise result
             return result
         self.get = mock.Mock(side_effect=get)
-        return titles.upcoming(items, self.get, TODAY)
+        return titles.upcoming(items, self.get, TODAY, country)
 
     def test_soonest_first_with_labels(self):
         out = self.run_with([item(1), item(2, "tv"), item(3)], {
@@ -42,6 +42,18 @@ class UpcomingTest(unittest.TestCase):
         self.assertEqual([(o["tmdb_id"], o["label"], o["date"]) for o in out],
                          [(2, "Season 1, episode 3", "2030-01-05"), (1, "Digital release (US)", "2030-01-10")])
         self.assertEqual((out[0]["title"], out[0]["type"], out[0]["poster_path"]), ("T2", "tv", "/p.jpg"))
+
+    def test_films_use_the_chosen_country_even_when_cached(self):
+        data = {"movie/1": movie((3, "2030-01-20"))}
+        found = [self.run_with([item(1)], data, c)[0] for c in ("FR", "US", "GH")]
+        self.assertEqual([(f["date"], f["label"]) for f in found],
+                         [("2030-01-02", "In cinemas"), ("2030-01-20", "In cinemas"), ("2030-01-20", "In cinemas (US)")])
+
+    def test_a_limited_release_counts_only_without_a_wide_one(self):
+        pick = titles.movie_releases
+        self.assertEqual(pick(movie((2, "2030-01-03"), (3, "2030-01-20"))["release_dates"]["results"], "US"),
+                         [("cinema", "2030-01-20", "US")])
+        self.assertEqual(pick(movie((2, "2030-01-03"))["release_dates"]["results"], "US"), [("cinema", "2030-01-03", "US")])
 
     def test_window_is_today_to_thirty_days(self):
         out = self.run_with([item(n, "tv") for n in range(1, 5)], {

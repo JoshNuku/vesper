@@ -22,18 +22,65 @@ class LedgerTest(DbTestCase):
         self.assertEqual(wins.count(True), 1)
 
 
+def in_days(days):
+    return str(date.today() + timedelta(days=days))
+
+
 class ReleaseCheckTest(DbTestCase):
     def setUp(self):
         super().setUp()
         self.add_user("u")
         db.add_to_watchlist({"tmdb_id": 7, "type": "tv", "title": "Show"}, user_id="u")
-        tomorrow = str(date.today() + timedelta(days=1))
-        reply = mock.Mock()
-        reply.json.return_value = {"next_episode_to_air": {
-            "air_date": tomorrow, "season_number": 1, "episode_number": 2, "name": "Two"}}
-        get = mock.patch.object(checker.requests, "get", return_value=reply)
+        self.reply = mock.Mock()
+        self.airs(0, number=2)
+        get = mock.patch.object(checker.requests, "get", return_value=self.reply)
         get.start()
         self.addCleanup(get.stop)
+
+    def airs(self, days, number):
+        self.reply.json.return_value = {"next_episode_to_air": {
+            "air_date": in_days(days), "season_number": 1, "episode_number": number, "name": "Two"}}
+
+    def film_opens(self, **countries):
+        """country code -> list of (TMDB release type, days from now)"""
+        db.remove_from_watchlist(7, "u")
+        db.add_to_watchlist({"tmdb_id": 8, "type": "movie", "title": "Film"}, user_id="u")
+        self.reply.json.return_value = {"results": [
+            {"iso_3166_1": code, "release_dates": [{"type": t, "release_date": in_days(d) + "T00:00:00.000Z"} for t, d in dates]}
+            for code, dates in countries.items()]}
+
+    def alerts_sent(self):
+        with mock.patch.object(checker.alerts, "deliver", return_value=True) as deliver:
+            checker.check_releases()
+        return [c.args[2] for c in deliver.call_args_list]
+
+    def test_episodes_alert_only_on_the_day(self):
+        for days in (7, 3, 1):
+            self.airs(days, number=2)
+            self.assertEqual(self.alerts_sent(), [], days)
+        self.airs(0, number=2)
+        self.assertEqual(self.alerts_sent(), ["Out today: Season 1 Ep 2 ('Two')"])
+
+    def test_a_new_season_alerts_a_week_before_and_on_the_day(self):
+        for days, count in ((7, 1), (3, 0), (1, 0), (0, 1)):
+            self.airs(days, number=1)
+            self.assertEqual(len(self.alerts_sent()), count, days)
+
+    def test_films_alert_a_week_before_and_on_the_day(self):
+        for days, expected in ((7, ["One week to go: Cinema Release"]), (3, []), (1, []), (0, ["Out today: Cinema Release"])):
+            self.film_opens(US=[(3, days)])
+            db.update_user_settings("u", country="US")
+            self.assertEqual(self.alerts_sent(), expected, days)
+
+    def test_films_use_the_persons_own_country(self):
+        db.update_user_settings("u", country="GB")
+        self.film_opens(US=[(3, 0)], GB=[(3, 7)])
+        self.assertEqual(self.alerts_sent(), ["One week to go: Cinema Release"])
+
+    def test_films_fall_back_to_marked_us_dates(self):
+        db.update_user_settings("u", country="GH")
+        self.film_opens(US=[(4, 0)], GB=[(3, 7)])
+        self.assertEqual(self.alerts_sent(), ["Out today: Digital Release (US)"])
 
     def test_repeated_checks_send_once(self):
         with mock.patch.object(checker.alerts, "deliver", return_value=True) as send:
@@ -54,7 +101,7 @@ class ReleaseCheckTest(DbTestCase):
             checker.check_releases()
         user, title, body = deliver.call_args.args
         self.assertEqual((user, title), ("u", "Show"))
-        self.assertIn("tomorrow", body)
+        self.assertIn("today", body)
         self.assertEqual(deliver.call_args.kwargs["url"], "/?title=tv-7")
 
 
