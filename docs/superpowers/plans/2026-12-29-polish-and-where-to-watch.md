@@ -29,14 +29,14 @@
 ### Task 1: Data
 **Files:** `python/titles.py`, `python/server.py`, `python/ntfy.py`, `python/checker.py`, `tests/test_titles.py`
 **Produces:** `upcoming(items, get, today) -> list`, `recommend(items, scores, get) -> list`, `ntfy.title_url(media_type, tmdb_id) -> str | None`, `GET /api/upcoming`, `GET /api/for-you`.
-- [ ] Failing tests, implementation, passing tests, commit.
+- [x] Failing tests, implementation, passing tests, commit.
 
 ### Task 2: Display logic
 **Files:** `web/titles.js`, `tests/web/titles.test.mjs`
 **Produces:** `countdown(date, now)`, `homeRegion(languages)`, `watchOptions(details, country)`, `watchCountries(details, country)`, `titleFromUrl(search)`.
-- [ ] Failing tests, implementation, passing tests, commit.
+- [x] Failing tests, implementation, passing tests, commit.
 
 ### Task 3: Screens
 **Files:** `web/ui.js`, `web/app.js`, `web/index.html`, `web/style.css`, `web/images/`
-- [ ] Cards, Coming up, notices with Undo, title page, For You, landing page, access fixes.
-- [ ] Check at phone, medium and desktop widths in both themes. Commit.
+- [x] Cards, Coming up, notices with Undo, title page, For You, landing page, access fixes.
+- [x] Check at phone, medium and desktop widths in both themes. Commit.

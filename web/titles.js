@@ -40,9 +40,10 @@ function watchOptions(details, country) {
   return { groups, link };
 }
 
-function watchCountries(details, country) {
+/* `always` lists codes to include even when nothing is available there. */
+function watchCountries(details, always) {
   const names = new Intl.DisplayNames(['en'], { type: 'region' });
-  return [...new Set([country, ...Object.keys(providerResults(details))])]
+  return [...new Set([...always, ...Object.keys(providerResults(details))])]
     .map(code => ({ code, name: names.of(code) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }

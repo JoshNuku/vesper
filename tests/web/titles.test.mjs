@@ -44,9 +44,9 @@ test('a service that is both free and ad-supported appears once', () => {
   assert.deepEqual(t.watchOptions(d, 'US').groups[0].services.length, 1);
 });
 
-test('watchCountries always includes the chosen country, sorted by name', () => {
-  assert.deepEqual(t.watchCountries(details, 'GH').map(c => c.code), ['GH', 'GB', 'US']);
-  assert.equal(t.watchCountries(details, 'GH')[0].name, 'Ghana');
+test('watchCountries always includes the chosen and home countries, sorted by name', () => {
+  assert.deepEqual(t.watchCountries(details, ['US', 'GH']).map(c => c.code), ['GH', 'GB', 'US']);
+  assert.equal(t.watchCountries(details, ['US', 'GH'])[0].name, 'Ghana');
 });
 
 test('titleFromUrl accepts only movie or tv with a number', () => {

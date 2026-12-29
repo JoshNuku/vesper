@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>VESPER — Cinema Intelligence</title>
   <!-- Google Sans Fonts Preconnect & Stylesheet -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -12,7 +12,7 @@
     href="https://fonts.googleapis.com/css2?family=Google+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,700&family=Google+Sans+Text:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap"
     rel="stylesheet">
 
-  <link rel="stylesheet" href="style.css?v=2.5">
+  <link rel="stylesheet" href="style.css?v=3.0">
 
   <!-- Firebase JS SDK -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
@@ -24,71 +24,44 @@
   <!-- Minimalist Landing Page (MoundIQ Style) -->
   <div id="landingPage" class="landing-hero-view">
 
-    <!-- Top Navigation Header -->
     <header class="landing-header">
       <div class="landing-logo">VESPER</div>
-      <nav class="landing-nav-pill">
-        <a href="#landingPage" onclick="showLandingPage()">Home</a>
-        <a href="javascript:void(0)" onclick="enterAppDirectly('search')">Discover</a>
-        <a href="javascript:void(0)" onclick="enterAppDirectly('social')">Friends</a>
-        <a href="javascript:void(0)" onclick="enterAppDirectly('recs')">For You</a>
-        <a href="javascript:void(0)" onclick="openAboutModal()">About</a>
-      </nav>
+      <button type="button" class="g-btn g-btn-secondary" onclick="openAboutModal()">About</button>
     </header>
 
-    <div class="hero-content">
-      <!-- Trust Badge -->
-      <div class="hero-trust-badge">
-        <div class="avatar-stack">
-          <img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=80&q=80"
-            alt="User">
-          <img src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=80&q=80"
-            alt="User">
-          <img src="https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=80&q=80"
-            alt="User">
-        </div>
-        <span>Connected Cinema Community</span>
-      </div>
-
+    <main class="hero-content">
       <h1 class="hero-title">Track Smarter.<br>Watch Together.</h1>
       <p class="hero-subtitle">
-        Your all-in-one cinema companion — track movies and TV shows, stream in 1-click, share watchlists with friends,
-        and receive push notifications on release day.
+        Save the films and shows you're waiting for. Vesper counts down to each release, tells you where to
+        watch it, and lets your friends see what's next on your list.
       </p>
+      <button class="landing-btn-dark" id="heroCtaBtn" onclick="enterAppDirectly()">Sign in with Google</button>
 
-      <div class="hero-cta-group">
-        <button class="landing-btn-dark" id="heroCtaBtn" onclick="enterAppDirectly()">
-          Launch Dashboard <span class="arrow-circle"><svg width="12" height="12" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="7" y1="17" x2="17" y2="7" />
-              <polyline points="7 7 17 7 17 17" />
-            </svg></span>
-        </button>
-        <button class="landing-btn-outline" id="landingHeroLoginBtn" onclick="loginWithGoogle()">
-          Sign in with Google
-        </button>
-      </div>
+      <picture class="hero-shot">
+        <source media="(max-width: 600px)" srcset="images/app-phone.jpg">
+        <img src="images/app-desktop.jpg" width="1280" height="800"
+          alt="A Vesper watchlist, with upcoming releases counted down above a grid of posters">
+      </picture>
 
-      <!-- Feature Grid -->
-      <div class="hero-features-grid">
-        <div class="feature-card">
-          <h3>Free HD Streaming</h3>
-          <p>Instant 1-click access to HydraHD for any movie or TV series.</p>
+      <dl class="hero-points">
+        <div>
+          <dt>Release alerts</dt>
+          <dd>A push notification 7, 3 and 1 day before a release, and on the day.</dd>
         </div>
-        <div class="feature-card">
-          <h3> Watch Reminders</h3>
-          <p>Schedule watch times with 1-tap presets, Google Calendar sync & push notifications.</p>
+        <div>
+          <dt>Where to watch</dt>
+          <dd>Streaming, rental and purchase options for your country on every title.</dd>
         </div>
-        <div class="feature-card">
-          <h3>Automated Release Alerts</h3>
-          <p>7, 3 & 1-day countdown push notifications when upcoming episodes or movies drop.</p>
+        <div>
+          <dt>Watch reminders</dt>
+          <dd>Pick a night, get a nudge, and add it to Google Calendar.</dd>
         </div>
-        <div class="feature-card">
-          <h3>Social & Reviews</h3>
-          <p>Share watchlists with friends, leave 5-star ratings, and join discussion threads.</p>
+        <div>
+          <dt>Friends</dt>
+          <dd>Share watchlists, rate what you've seen and talk it over.</dd>
         </div>
-      </div>
-    </div>
+      </dl>
+    </main>
   </div>
 
   <!-- Main App View (Header + Content Wrapper) -->
@@ -96,7 +69,7 @@
 
     <!-- Shared Application Header -->
     <header class="app-header">
-      <div class="header-brand" onclick="showLandingPage()" style="cursor: pointer;">
+      <div class="header-brand" onclick="showLandingPage()" role="button" tabindex="0" style="cursor: pointer;">
         <h1 class="app-title">VESPER <span>Cinema</span></h1>
       </div>
 
@@ -155,7 +128,7 @@
           </button>
 
           <!-- Clean Profile Pill (Avatar + User Name) -->
-          <div id="userProfileBadge" class="user-profile-pill" style="display:none;" onclick="openNtfyModal(true)"
+          <div id="userProfileBadge" class="user-profile-pill" role="button" tabindex="0" style="display:none;" onclick="openNtfyModal(true)"
             title="Account & Settings">
             <img id="userAvatar" class="user-avatar-img" src="https://api.dicebear.com/7.x/avataaars/svg?seed=user"
               alt="Avatar" referrerpolicy="no-referrer"
@@ -207,6 +180,11 @@
 
       <!-- 1. My Watchlist Tab -->
       <div id="watchlistTab" class="tab-page active">
+        <section id="upcomingSection" class="upcoming" aria-labelledby="upcomingHeading" hidden>
+          <h2 id="upcomingHeading">Coming up</h2>
+          <ul id="upcomingList"></ul>
+        </section>
+
         <div class="section-header" style="flex-wrap:wrap; gap:0.75rem;">
           <h2 class="section-title">
             <span id="watchlistSectionTitle">My Watchlist</span>
@@ -247,7 +225,7 @@
               <path
                 d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
             </svg>
-            <input type="text" id="searchInput" placeholder="Search any movie or TV show..."
+            <input type="text" id="searchInput" aria-label="Search films and shows" placeholder="Search any movie or TV show..."
               onkeypress="if(event.key==='Enter') searchMedia()">
             <button class="g-btn" onclick="searchMedia()">Search</button>
           </div>
@@ -334,7 +312,7 @@
               </button>
               <div class="accordion-content">
                 <div class="search-box" style="margin-bottom:0.85rem;">
-                  <input type="text" id="userSearchInput" placeholder="Search display name..."
+                  <input type="text" id="userSearchInput" aria-label="Search people by name" placeholder="Search display name..."
                     onkeypress="if(event.key==='Enter') searchPublicUsers()">
                   <button class="g-btn" onclick="searchPublicUsers()">Search</button>
                 </div>
@@ -345,12 +323,11 @@
 
           <div class="social-main">
             <div id="friendWatchlistHeader" class="section-header">
-              <h2 id="friendWatchlistTitle" class="section-title">Select a user to view their watchlist</h2>
+              <h2 id="friendWatchlistTitle" class="section-title">Friends' watchlists</h2>
             </div>
             <div id="friendWatchlistGrid" class="media-grid">
               <div class="empty-state">
-                <p>Click "View Watchlist" on any public user to inspect their saved titles and add them to your own list
-                  with 1 click.</p>
+                <p>Choose View Watchlist next to a name to see what they've saved, and bookmark anything you like.</p>
               </div>
             </div>
           </div>
@@ -413,12 +390,12 @@
             </svg>
           </div>
           <div>
-            <h2 style="margin: 0; font-size: 1.25rem;">About VESPER</h2>
+            <h2 id="aboutModalTitle" style="margin: 0; font-size: 1.25rem;">About VESPER</h2>
             <p style="margin: 0; font-size: 0.8rem; color: var(--g-subtext);">Cinematic Companion & Release
               Intelligence</p>
           </div>
         </div>
-        <button class="modal-close-btn" onclick="closeAboutModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <button class="modal-close-btn" aria-label="Close" onclick="closeAboutModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -454,7 +431,7 @@
             </div>
             <div class="cadence-step">
               <div class="cadence-pill">1 Day & Drop</div>
-              <div class="cadence-desc">Premiere day alert with instant streaming links.</div>
+              <div class="cadence-desc">A last reminder, then one on the day itself.</div>
             </div>
           </div>
         </div>
@@ -513,10 +490,9 @@
                 <polygon points="5 3 19 12 5 21 5 3" />
               </svg>
             </span>
-            <h4>Instant Free Streaming on HydraHD</h4>
+            <h4>Where to Watch</h4>
           </div>
-          <p>Enjoy 1-click access to stream free HD movies and TV series directly on HydraHD without wading through
-            ads or extra steps.</p>
+          <p>Every title lists the services that stream, rent or sell it in your country.</p>
         </div>
 
         <div class="about-feature-block">
@@ -540,7 +516,7 @@
           <div class="built-by-badge">
             <span>from <strong>Swivel</strong></span>
           </div>
-          <p style="margin:0.4rem 0 0 0; font-size:0.75rem; color:var(--g-subtext);">Powered by TMDB API & ntfy.sh</p>
+          <p style="margin:0.4rem 0 0 0; font-size:0.75rem; color:var(--g-subtext);">Uses the TMDB API but is not endorsed or certified by TMDB. Watch availability from JustWatch. Notifications by ntfy.</p>
         </div>
       </div>
       <div class="modal-footer" style="display:flex; justify-content:flex-end;">
@@ -574,7 +550,7 @@
 
       <div class="modal-header" id="modalHeaderStandard">
         <h2 id="ntfyModalTitle">Account & Settings</h2>
-        <button class="modal-close-btn" onclick="closeNtfyModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <button class="modal-close-btn" aria-label="Close" onclick="closeNtfyModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -700,7 +676,7 @@
             <details class="onboarding-topic-details">
               <summary>Customize Topic Name (Optional)</summary>
               <div class="form-group" style="margin-top:0.6rem;">
-                <input type="text" id="ntfyTopicInput" placeholder="e.g. vesper-user-1234">
+                <input type="text" id="ntfyTopicInput" aria-label="Notification topic" placeholder="e.g. vesper-user-1234">
                 <small>Auto-generated uniquely for your account.</small>
               </div>
             </details>
@@ -719,7 +695,7 @@
             </div>
 
             <div class="onboard-quick-cards">
-              <div class="quick-card" onclick="finishOnboarding('search')">
+              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('search')">
                 <div class="quick-card-icon">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
                 </div>
@@ -732,20 +708,20 @@
                 </span>
               </div>
 
-              <div class="quick-card" onclick="finishOnboarding('watchlist')">
+              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('watchlist')">
                 <div class="quick-card-icon">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>
                 </div>
                 <div class="quick-card-info">
                   <strong>My Watchlist</strong>
-                  <span>Start tracking movies with 1-click free HydraHD streaming</span>
+                  <span>See what you've saved and what's coming up</span>
                 </div>
                 <span class="quick-card-arrow">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
               </div>
 
-              <div class="quick-card" onclick="finishOnboarding('social')">
+              <div class="quick-card" role="button" tabindex="0" onclick="finishOnboarding('social')">
                 <div class="quick-card-icon">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
                 </div>
@@ -828,8 +804,8 @@
               <polyline points="12 6 12 12 16 14"/>
             </svg>
             <div style="font-size: 0.825rem; color: var(--g-subtext); line-height: 1.45;">
-              <strong style="color: var(--g-text); display: block; margin-bottom: 2px;">Release Alert Schedule (8:00 AM – 10:00 AM)</strong>
-              Automated release reminders (7, 3, 1-day & premiere day drops) for titles in your watchlist are dispatched daily between 8:00 AM – 10:00 AM.
+              <strong style="color: var(--g-text); display: block; margin-bottom: 2px;">When release alerts arrive</strong>
+              Once each: 7, 3 and 1 day before a release, and on the day.
             </div>
           </div>
 
@@ -898,7 +874,7 @@
       <div class="modal-sheet-handle"></div>
       <div class="modal-header">
         <h2 id="ratingModalTitle">Rate & Review</h2>
-        <button class="modal-close-btn" onclick="closeRatingModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <button class="modal-close-btn" aria-label="Close" onclick="closeRatingModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -909,26 +885,26 @@
           <label>Your Score</label>
           <div class="star-rating-input" id="modalStarInput"
             style="justify-content: center; font-size: 2rem; margin: 0.5rem 0;">
-            <span onclick="setRatingScore(1)" onmouseenter="previewRatingScore(1)"
+            <button type="button" aria-label="1 out of 5" onclick="setRatingScore(1)" onmouseenter="previewRatingScore(1)"
               onmouseleave="resetRatingPreview()"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
-              </svg></span>
-            <span onclick="setRatingScore(2)" onmouseenter="previewRatingScore(2)"
+              </svg></button>
+            <button type="button" aria-label="2 out of 5" onclick="setRatingScore(2)" onmouseenter="previewRatingScore(2)"
               onmouseleave="resetRatingPreview()"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
-              </svg></span>
-            <span onclick="setRatingScore(3)" onmouseenter="previewRatingScore(3)"
+              </svg></button>
+            <button type="button" aria-label="3 out of 5" onclick="setRatingScore(3)" onmouseenter="previewRatingScore(3)"
               onmouseleave="resetRatingPreview()"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
-              </svg></span>
-            <span onclick="setRatingScore(4)" onmouseenter="previewRatingScore(4)"
+              </svg></button>
+            <button type="button" aria-label="4 out of 5" onclick="setRatingScore(4)" onmouseenter="previewRatingScore(4)"
               onmouseleave="resetRatingPreview()"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
-              </svg></span>
-            <span onclick="setRatingScore(5)" onmouseenter="previewRatingScore(5)"
+              </svg></button>
+            <button type="button" aria-label="5 out of 5" onclick="setRatingScore(5)" onmouseenter="previewRatingScore(5)"
               onmouseleave="resetRatingPreview()"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
-              </svg></span>
+              </svg></button>
           </div>
           <div id="modalRatingScoreLabel" style="font-weight:700; color:#f59e0b; font-size:1rem; margin-bottom:0.5rem;">
             5 / 5 — Masterpiece</div>
@@ -951,7 +927,7 @@
       <div class="modal-sheet-handle"></div>
       <div class="modal-header">
         <h2 id="commentModalTitle">Post a Comment</h2>
-        <button class="modal-close-btn" onclick="closeCommentModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <button class="modal-close-btn" aria-label="Close" onclick="closeCommentModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -983,7 +959,7 @@
           </svg>
           <h2 id="reminderModalTitle" style="margin:0; font-size:1.15rem;">Set Watch Reminder</h2>
         </div>
-        <button class="modal-close-btn" onclick="closeReminderModal()"><svg width="18" height="18" viewBox="0 0 24 24"
+        <button class="modal-close-btn" aria-label="Close" onclick="closeReminderModal()"><svg width="18" height="18" viewBox="0 0 24 24"
             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18" />
             <line x1="6" y1="6" x2="18" y2="18" />
@@ -991,8 +967,7 @@
       </div>
       <div class="modal-body">
         <p style="font-size:0.85rem; color:var(--g-subtext); margin-top:0; line-height:1.45;">
-          Choose when you want to watch. VESPER will send an instant push notification with 1-click streaming links
-          straight to your devices!
+          Choose when you want to watch. Vesper sends a push notification at that time.
         </p>
 
         <!-- Quick Presets -->
@@ -1045,9 +1020,22 @@
     </div>
   </div>
 
+  <dialog id="confirmDialog" class="confirm-dialog">
+    <form method="dialog">
+      <p></p>
+      <div>
+        <button class="g-btn g-btn-secondary" value="no" autofocus>Cancel</button>
+        <button class="g-btn" value="yes"></button>
+      </div>
+    </form>
+  </dialog>
+  <div id="notices" class="notices" role="status" aria-live="polite"></div>
+
   <script src="vendor/qrcode.js"></script>
   <script src="safe.js?v=1"></script>
-  <script src="app.js?v=3.0"></script>
+  <script src="titles.js?v=1"></script>
+  <script src="ui.js?v=1"></script>
+  <script src="app.js?v=4.0"></script>
 </body>
 
 </html>

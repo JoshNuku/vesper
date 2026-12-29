@@ -3,6 +3,8 @@ let watchlist = [];
 let currentUser = null;
 let activeTab = 'watchlist';
 let currentSelectedFriend = null;
+let upcomingTitles = [];
+let linkedTitle = titleFromUrl(location.search);
 
 // Live Firebase Configuration for VESPER
 const defaultFirebaseConfig = {
@@ -30,6 +32,7 @@ try {
 window.onload = () => {
   initTheme();
   initBottomSheetTouchGestures();
+  watchDialogs();
   // A cached profile only decides what to show while Firebase confirms the
   // sign-in; nothing private loads until it does.
   updateAuthUI(Boolean(currentUser));
@@ -77,18 +80,24 @@ async function startSession() {
   } catch (e) {
     console.error('Failed to load account:', e);
     endSession();
-    alert("You're signed in, but Vesper couldn't load your account. Please try again.");
+    showError("You're signed in, but Vesper couldn't load your account. Please try again.");
     return;
   }
   updateAuthUI(true);
   await loadWatchlist();
   enterAppDirectly(activeTab || 'watchlist');
   if (!currentUser.onboarded) openNtfyModal(false);
+  if (linkedTitle) {
+    openDetailsPage(linkedTitle.id, linkedTitle.type);
+    linkedTitle = null;
+    history.replaceState(null, '', location.pathname);
+  }
 }
 
 function endSession() {
   currentUser = null;
   watchlist = [];
+  upcomingTitles = [];
   userReminders = [];
   userActivityData = { ratings: [], comments: [] };
   localStorage.removeItem('vesper_current_user');
@@ -107,7 +116,6 @@ function updateAuthUI(isLoggedIn) {
   const userName = document.getElementById('userName');
 
   // Landing page elements
-  const landingHeroLoginBtn = document.getElementById('landingHeroLoginBtn');
   const heroCtaBtn = document.getElementById('heroCtaBtn');
 
   if (isLoggedIn && currentUser) {
@@ -130,25 +138,21 @@ function updateAuthUI(isLoggedIn) {
     if (modalAvatar) modalAvatar.src = avatarUrl;
     if (modalName) modalName.innerText = currentUser.display_name || 'VESPER Member';
     if (modalEmail) modalEmail.innerText = currentUser.email || '';
-
-    if (landingHeroLoginBtn) landingHeroLoginBtn.style.display = 'none';
     if (heroCtaBtn) {
-      heroCtaBtn.innerHTML = `Launch Dashboard <span class="arrow-circle"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7" /><polyline points="7 7 17 7 17 17" /></svg></span>`;
+      heroCtaBtn.textContent = 'Open Vesper';
     }
   } else {
     if (loginBtn) loginBtn.style.display = 'inline-flex';
     if (badge) badge.style.display = 'none';
-
-    if (landingHeroLoginBtn) landingHeroLoginBtn.style.display = 'inline-flex';
     if (heroCtaBtn) {
-      heroCtaBtn.innerHTML = `Sign In & Launch <span class="arrow-circle"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7" /><polyline points="7 7 17 7 17 17" /></svg></span>`;
+      heroCtaBtn.textContent = 'Sign in with Google';
     }
   }
 }
 
 async function loginWithGoogle() {
   if (!firebaseInitialized) {
-    alert("Sign-in isn't available right now. Check your connection and reload the page.");
+    showError("Sign-in isn't available right now. Check your connection and reload the page.");
     return;
   }
 
@@ -160,7 +164,7 @@ async function loginWithGoogle() {
     try {
       await firebase.auth().signInWithRedirect(provider);
     } catch (err) {
-      alert("Sign-in failed: " + err.message);
+      showError("Sign-in failed: " + err.message);
     }
   }
 }
@@ -427,15 +431,15 @@ async function saveNtfySettings() {
       });
       if (res.ok) {
         rememberUser(await res.json());
-        alert('Settings saved successfully!');
+        showNotice('Settings saved');
       } else {
         const data = await res.json().catch(() => ({}));
-        alert('Failed to save settings: ' + (data.error || 'Server error'));
+        showError('Failed to save settings: ' + (data.error || 'Server error'));
         return;
       }
     } catch (e) {
       console.error(e);
-      alert('Failed to save settings: ' + e.message);
+      showError('Failed to save settings: ' + e.message);
     }
   }
   closeNtfyModal();
@@ -509,14 +513,14 @@ async function sendTestPushAlert(isOnboarding = false) {
       statusEl.className = 'onboard-test-status success';
       statusEl.innerText = '✅ Delivered! Check your ntfy app.';
     } else {
-      alert(`🎉 Test push notification dispatched successfully!\n\nCheck your ntfy app or visit https://ntfy.sh/${topic}`);
+      showNotice('Test notification sent. Check your ntfy app.');
     }
   } else {
     if (statusEl) {
       statusEl.className = 'onboard-test-status error';
       statusEl.innerText = '⚠️ Could not reach ntfy.sh. Check topic.';
     } else {
-      alert('Test push notification could not be delivered. Please verify topic.');
+      showError('Test push notification could not be delivered. Please verify topic.');
     }
   }
 }
@@ -527,7 +531,7 @@ async function sendTestPushAlert(isOnboarding = false) {
 function requireAuth(customMessage = "Please sign in with Google to access the dashboard and perform actions.") {
   if (!currentUser) {
     showLandingPage();
-    alert(customMessage);
+    showNotice(customMessage);
     loginWithGoogle();
     return false;
   }
@@ -689,6 +693,7 @@ function filterWatchlistView(viewType) {
     }
   });
 
+  renderUpcoming();
   const titleEl = document.getElementById('watchlistSectionTitle');
 
   if (viewType === 'reminders') {
@@ -707,7 +712,7 @@ function filterWatchlistView(viewType) {
 }
 
 async function loadWatchlist() {
-    try {
+  try {
     const res = await apiFetch('/api/watchlist');
     if (res.ok) {
       watchlist = await res.json();
@@ -715,11 +720,41 @@ async function loadWatchlist() {
   } catch (e) {
     console.warn("Could not load watchlist from server:", e);
   }
+  loadUpcoming();
   await Promise.all([loadUserActivity(), loadUserReminders()]);
   if (currentWatchlistView === 'reminders') renderUserReminders();
   else if (currentWatchlistView === 'rated') renderUserRatings();
   else if (currentWatchlistView === 'commented') renderUserComments();
   else renderWatchlist();
+}
+
+async function loadUpcoming() {
+  try {
+    const res = await apiFetch('/api/upcoming');
+    if (res.ok) upcomingTitles = await res.json();
+  } catch (e) {
+    console.warn('Could not load upcoming releases:', e);
+  }
+  renderUpcoming();
+}
+
+function renderUpcoming() {
+  const section = document.getElementById('upcomingSection');
+  section.hidden = currentWatchlistView !== 'all' || upcomingTitles.length === 0;
+  document.getElementById('upcomingList').innerHTML = upcomingTitles.map(t => {
+    const poster = tmdbImage(t.poster_path, 'w185');
+    return `
+      <li>
+        <button type="button" class="upcoming-item" ${actionAttrs('openDetailsPage', t.tmdb_id, t.type)}>
+          ${poster ? `<img src="${poster}" alt="" loading="lazy">` : '<span class="upcoming-no-poster"></span>'}
+          <span class="upcoming-text">
+            <span class="upcoming-when">${countdown(t.date)}</span>
+            <span class="upcoming-title">${escapeHtml(t.title)}</span>
+            <span class="upcoming-label">${escapeHtml(t.label)}</span>
+          </span>
+        </button>
+      </li>`;
+  }).join('');
 }
 
 function renderWatchlist() {
@@ -742,16 +777,26 @@ function renderWatchlist() {
     container.innerHTML = `
       <div class="empty-state">
         <svg width="48" height="48" viewBox="0 0 24 24"><path d="M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
-        <p>Your watchlist is currently empty${currentWatchlistView !== 'all' ? ' for this filter' : ''}.</p>
+        <p>${currentWatchlistView === 'all' ? 'Nothing saved yet. Find something to watch and tap the bookmark on its poster.' : 'Nothing saved here yet.'}</p>
+        <button type="button" class="g-btn" onclick="switchTab('search')">Find titles</button>
       </div>
     `;
     return;
   }
 
   filtered.forEach(item => {
-    const card = createMediaCard(item, true);
+    const card = createMediaCard(item);
     container.appendChild(card);
   });
+}
+
+/* The list redraws its own filter box, so put the cursor back in the new one. */
+function filterActivity(input, render) {
+  const cursor = input.selectionStart;
+  render(input.value);
+  const redrawn = document.querySelector('.activity-search-box input');
+  redrawn.focus();
+  redrawn.setSelectionRange(cursor, cursor);
 }
 
 function renderUserRatings(searchQuery = '') {
@@ -791,7 +836,7 @@ function renderUserRatings(searchQuery = '') {
     </div>
     <div class="activity-search-box">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter reviews by title or keyword..." value="${escapeHtml(searchQuery)}" oninput="renderUserRatings(this.value)">
+      <input type="text" placeholder="Filter reviews by title or keyword..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserRatings)">
     </div>
   `;
   feedWrapper.appendChild(headerRow);
@@ -808,7 +853,6 @@ function renderUserRatings(searchQuery = '') {
     const posterUrl = tmdbImage(r.poster_path, 'w500');
     const mediaType = r.type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${r.tmdb_id}` : `https://hydrahd.com/watch/${r.tmdb_id}`;
     const dateStr = r.updated_at ? r.updated_at.substring(0, 10) : '';
 
     row.onclick = (e) => {
@@ -835,10 +879,6 @@ function renderUserRatings(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           Details
         </button>
-        <a class="activity-pill-btn hydra-link" href="${watchUrl}" target="_blank" rel="noopener">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          Stream
-        </a>
         <button class="activity-icon-btn" ${actionAttrs('deleteUserRating', r.id, r.tmdb_id)} title="Delete Rating">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
@@ -887,7 +927,7 @@ function renderUserComments(searchQuery = '') {
     </div>
     <div class="activity-search-box">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter comments by title or message..." value="${escapeHtml(searchQuery)}" oninput="renderUserComments(this.value)">
+      <input type="text" placeholder="Filter comments by title or message..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserComments)">
     </div>
   `;
   feedWrapper.appendChild(headerRow);
@@ -904,7 +944,6 @@ function renderUserComments(searchQuery = '') {
     const posterUrl = tmdbImage(c.poster_path, 'w500');
     const mediaType = c.type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${c.tmdb_id}` : `https://hydrahd.com/watch/${c.tmdb_id}`;
     const dateStr = c.created_at ? c.created_at.substring(0, 16) : '';
 
     row.onclick = (e) => {
@@ -930,10 +969,6 @@ function renderUserComments(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           Discussion
         </button>
-        <a class="activity-pill-btn hydra-link" href="${watchUrl}" target="_blank" rel="noopener">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          Stream
-        </a>
         <button class="activity-icon-btn" ${actionAttrs('deleteUserComment', c.id, c.tmdb_id)} title="Delete Comment">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
@@ -964,7 +999,7 @@ function renderUserReminders(searchQuery = '') {
     container.innerHTML = `
       <div class="empty-state">
         <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--g-subtext); margin-bottom:0.75rem;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        <p>You don't have any scheduled watch reminders yet.<br>Click "⏰ Remind Me" on any movie or TV show to schedule a watch time!</p>
+        <p>You don't have any scheduled watch reminders yet.<br>Open a title and choose Remind me to pick a time.</p>
       </div>
     `;
     return;
@@ -982,7 +1017,7 @@ function renderUserReminders(searchQuery = '') {
     </div>
     <div class="activity-search-box">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="text" placeholder="Filter reminders by title or note..." value="${escapeHtml(searchQuery)}" oninput="renderUserReminders(this.value)">
+      <input type="text" placeholder="Filter reminders by title or note..." value="${escapeHtml(searchQuery)}" aria-label="Filter this list" oninput="filterActivity(this, renderUserReminders)">
     </div>
   `;
   feedWrapper.appendChild(headerRow);
@@ -999,7 +1034,6 @@ function renderUserReminders(searchQuery = '') {
     const posterUrl = tmdbImage(r.poster_path, 'w500');
     const mediaType = r.media_type || 'movie';
     const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-    const watchUrl = mediaType === 'tv' ? `https://hydrahd.com/tv/${r.tmdb_id}` : `https://hydrahd.com/watch/${r.tmdb_id}`;
     
     // Format remind_at date nicely
     let formattedTime = r.remind_at || '';
@@ -1033,10 +1067,6 @@ function renderUserReminders(searchQuery = '') {
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           Details
         </button>
-        <a class="activity-pill-btn hydra-link" href="${watchUrl}" target="_blank" rel="noopener">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          Stream
-        </a>
         <button class="activity-icon-btn" ${actionAttrs('deleteUserReminder', r.id)} title="Delete Reminder">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
         </button>
@@ -1048,52 +1078,80 @@ function renderUserReminders(searchQuery = '') {
   container.appendChild(feedWrapper);
 }
 
-async function addItem(item, copiedFromUid = null) {
-  const rawId = item.tmdb_id || item.id || item.tmdbId;
-  const numericId = parseInt(rawId, 10);
-  if (isNaN(numericId)) {
-    console.error("Invalid TMDB ID for item:", item);
-    return;
-  }
-  
-  if (watchlist.some(i => parseInt(i.tmdb_id) === numericId)) return;
+function isSaved(id) {
+  return watchlist.some(i => parseInt(i.tmdb_id) === parseInt(id));
+}
+
+/* Redraw whatever shows saved titles after the list changes. */
+function watchlistChanged() {
+  if (['all', 'movie', 'tv'].includes(currentWatchlistView)) renderWatchlist();
+  updateSaveButtons();
+}
+
+/* Every save button carries data-save-id, so they all stay in step. */
+function updateSaveButtons() {
+  document.querySelectorAll('[data-save-id]').forEach(button => {
+    const saved = isSaved(button.dataset.saveId);
+    button.setAttribute('aria-pressed', saved);
+    if (button.dataset.saveText) button.textContent = saved ? 'Saved' : 'Save to watchlist';
+    else button.title = saved ? 'Remove from watchlist' : 'Save to watchlist';
+  });
+}
+
+function toggleSaved(item, friendUid = null) {
+  const id = parseInt(item.tmdb_id || item.id);
+  return isSaved(id) ? removeItem(id) : addItem(item, friendUid);
+}
+
+async function addItem(item, copiedFromUid = null, position = 0) {
+  const id = parseInt(item.tmdb_id || item.id, 10);
+  if (isNaN(id) || isSaved(id)) return;
 
   const newItem = {
-    tmdb_id: numericId,
+    tmdb_id: id,
     type: item.type || item.media_type || 'movie',
     title: item.title || item.name || 'Untitled',
     poster_path: item.poster_path || '',
     vote_average: parseFloat(item.vote_average) || null,
-    release_year: (item.release_year || item.release_date || item.first_air_date || '').toString().substring(0, 4),
+    release_year: String(item.release_year || item.release_date || item.first_air_date || '').substring(0, 4),
     overview: item.overview || ''
   };
-
-  watchlist.push(newItem);
-  renderWatchlist();
+  watchlist.splice(position, 0, newItem);
+  watchlistChanged();
 
   try {
-    await apiFetch('/api/watchlist', {
+    const res = await apiFetch('/api/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item: newItem, copied_from_uid: copiedFromUid })
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showNotice(`Saved ${newItem.title}`);
+    loadUpcoming();
   } catch (e) {
-    console.error("Error adding item:", e);
+    console.error('Error adding item:', e);
+    watchlist = watchlist.filter(i => i !== newItem);
+    watchlistChanged();
+    showError(`Couldn't save ${newItem.title}. Check your connection and try again.`);
   }
 }
 
 async function removeItem(id) {
-  const numericId = parseInt(id);
-  
-  watchlist = watchlist.filter(i => parseInt(i.tmdb_id) !== numericId);
-  renderWatchlist();
+  const position = watchlist.findIndex(i => parseInt(i.tmdb_id) === parseInt(id));
+  if (position < 0) return;
+  const [item] = watchlist.splice(position, 1);
+  watchlistChanged();
 
   try {
-    await apiFetch(`/api/watchlist?tmdb_id=${numericId}`, {
-      method: 'DELETE'
-    });
+    const res = await apiFetch(`/api/watchlist?tmdb_id=${parseInt(id)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showNotice(`Removed ${item.title}`, { actionLabel: 'Undo', onAction: () => addItem(item, null, position) });
+    loadUpcoming();
   } catch (e) {
-    console.error("Error removing item:", e);
+    console.error('Error removing item:', e);
+    watchlist.splice(position, 0, item);
+    watchlistChanged();
+    showError(`Couldn't remove ${item.title}. Check your connection and try again.`);
   }
 }
 
@@ -1234,133 +1292,38 @@ async function searchMedia() {
   }
 }
 
-function createMediaCard(item, isInWatchlist = false, isFriendList = false, friendUid = null) {
-  const title = item.title || item.name || 'Untitled';
-  const year = (item.release_date || item.first_air_date || item.release_year || '').substring(0, 4);
-  const mediaType = item.media_type || item.type || 'movie';
-  const posterPath = item.poster_path || '';
-  const posterUrl = tmdbImage(posterPath, 'w500');
-  const rating = item.vote_average ? parseFloat(item.vote_average).toFixed(1) : '';
-  const overview = item.overview || 'No overview available.';
-  const tmdbId = parseInt(item.id || item.tmdb_id);
+const BOOKMARK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
 
-  const watchUrl = `https://hydrahd.ws/index.php?menu=search&query=${encodeURIComponent(title)}`;
+function createMediaCard(item, { friendUid = null } = {}) {
+  const id = parseInt(item.tmdb_id || item.id);
+  const title = item.title || item.name || 'Untitled';
+  const mediaType = item.media_type || item.type || 'movie';
+  const year = String(item.release_date || item.first_air_date || item.release_year || '').substring(0, 4);
+  const rating = parseFloat(item.vote_average);
+  const poster = tmdbImage(item.poster_path, 'w500');
+  const because = item.because || [];
 
   const card = document.createElement('div');
-  card.className = 'media-card';
-  card.onclick = (e) => {
-    if (!e.target.closest('button') && !e.target.closest('a')) {
-      openDetailsPage(tmdbId, mediaType, item);
-    }
-  };
-
-  const posterHTML = posterUrl
-    ? `<img src="${posterUrl}" alt="${escapeHtml(title)}" class="poster-img" loading="lazy" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-       <div class="poster-fallback" style="display:none;">
-         <svg width="40" height="40" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H9l2 4H8L6 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>
-       </div>`
-    : `<div class="poster-fallback">
-         <svg width="40" height="40" viewBox="0 0 24 24"><path fill="currentColor" d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H9l2 4H8L6 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>
-       </div>`;
-
-  const badgeClass = mediaType === 'tv' ? 'badge-tv' : 'badge-movie';
-  const badgeLabel = mediaType === 'tv' ? 'TV SHOW' : 'MOVIE';
-  const ratingHTML = rating ? `<div class="rating-badge"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="margin-right:2px; vertical-align:-1px;"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>${rating}</div>` : '';
-
-  const alreadySaved = watchlist.some(i => parseInt(i.tmdb_id) === tmdbId);
-
-  const actionsDiv = document.createElement('div');
-  actionsDiv.style.display = 'flex';
-  actionsDiv.style.flexDirection = 'column';
-  actionsDiv.style.gap = '0.5rem';
-
-  const watchBtn = document.createElement('a');
-  watchBtn.className = 'g-btn g-btn-hydra g-btn-full';
-  watchBtn.href = watchUrl;
-  watchBtn.target = '_blank';
-  watchBtn.rel = 'noopener';
-  watchBtn.innerHTML = 'Watch Free on HydraHD';
-  watchBtn.onclick = (e) => e.stopPropagation();
-
-  actionsDiv.appendChild(watchBtn);
-
-  if (isFriendList) {
-    const copyBtn = document.createElement('button');
-    copyBtn.className = alreadySaved ? 'g-btn g-btn-secondary g-btn-full' : 'g-btn g-btn-add g-btn-full';
-    if (alreadySaved) {
-      copyBtn.innerHTML = 'In Your Watchlist';
-      copyBtn.disabled = true;
-    } else {
-      copyBtn.innerHTML = 'Add to My Watchlist';
-      copyBtn.onclick = async (e) => {
-        e.stopPropagation();
-        copyBtn.disabled = true;
-        copyBtn.innerHTML = 'Adding...';
-        await addItem(item, friendUid);
-        copyBtn.className = 'g-btn g-btn-secondary g-btn-full';
-        copyBtn.innerHTML = 'In Your Watchlist';
-        copyBtn.disabled = true;
-      };
-    }
-    actionsDiv.appendChild(copyBtn);
-  } else {
-    const actionBtn = document.createElement('button');
-    
-    function setBtnState(saved) {
-      if (isInWatchlist) {
-        actionBtn.className = 'g-btn g-btn-remove g-btn-full';
-        actionBtn.innerHTML = 'Remove from Watchlist';
-        actionBtn.disabled = false;
-        actionBtn.onclick = async (e) => {
-          e.stopPropagation();
-          actionBtn.disabled = true;
-          actionBtn.innerHTML = 'Removing...';
-          await removeItem(tmdbId);
-        };
-      } else if (saved) {
-        actionBtn.className = 'g-btn g-btn-remove g-btn-full';
-        actionBtn.innerHTML = 'Remove from Watchlist';
-        actionBtn.disabled = false;
-        actionBtn.onclick = async (e) => {
-          e.stopPropagation();
-          actionBtn.disabled = true;
-          actionBtn.innerHTML = 'Removing...';
-          await removeItem(tmdbId);
-          setBtnState(false);
-        };
-      } else {
-        actionBtn.className = 'g-btn g-btn-add g-btn-full';
-        actionBtn.innerHTML = 'Add to Watchlist';
-        actionBtn.disabled = false;
-        actionBtn.onclick = async (e) => {
-          e.stopPropagation();
-          actionBtn.disabled = true;
-          actionBtn.innerHTML = 'Adding...';
-          await addItem(item);
-          setBtnState(true);
-        };
-      }
-    }
-
-    setBtnState(alreadySaved);
-    actionsDiv.appendChild(actionBtn);
-  }
-
+  card.className = 'title-card';
   card.innerHTML = `
-    <div class="poster-wrapper">
-      ${posterHTML}
-      <span class="media-badge ${badgeClass}">${badgeLabel}</span>
-      ${ratingHTML}
-    </div>
-    <div class="card-content">
-      <h3 class="card-title">${escapeHtml(title)}</h3>
-      <div class="card-meta">${year ? escapeHtml(year) : 'Release N/A'} • ID: ${tmdbId}</div>
-      <p class="card-overview">${escapeHtml(overview)}</p>
-      <div class="card-actions-slot"></div>
-    </div>
+    <button type="button" class="title-card-open">
+      <span class="title-card-poster">${poster ? `<img src="${poster}" alt="" loading="lazy">` : ''}</span>
+      <span class="title-card-name">${escapeHtml(title)}</span>
+      <span class="title-card-meta">
+        <span>${escapeHtml(year) || 'No date yet'}</span>
+        ${rating ? `<span aria-label="Rated ${rating.toFixed(1)} out of 10">★ ${rating.toFixed(1)}</span>` : ''}
+      </span>
+      ${because.length ? `<span class="title-card-because">Because you saved ${escapeHtml(because.slice(0, 2).join(' and '))}</span>` : ''}
+    </button>
+    <button type="button" class="save-btn" data-save-id="${id}" aria-label="Save ${escapeHtml(title)}">${BOOKMARK_ICON}</button>
   `;
-
-  card.querySelector('.card-actions-slot').appendChild(actionsDiv);
+  const image = card.querySelector('img');
+  if (image) image.onerror = () => image.remove();
+  card.querySelector('.title-card-open').onclick = () => openDetailsPage(id, mediaType, item);
+  const saveBtn = card.querySelector('.save-btn');
+  saveBtn.setAttribute('aria-pressed', isSaved(id));
+  saveBtn.title = isSaved(id) ? 'Remove from watchlist' : 'Save to watchlist';
+  saveBtn.onclick = () => toggleSaved(item, friendUid);
   return card;
 }
 
@@ -1380,7 +1343,7 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
   pageContent.innerHTML = `
     <div class="loading-box">
       <div class="spinner"></div>
-      <p>Loading full details, watch sources & cast info...</p>
+      <p>Loading...</p>
     </div>
   `;
 
@@ -1455,27 +1418,25 @@ async function renderDetailsPage(details, id, mediaType) {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H9l2 4H8L6 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/></svg>
           Cinema / Theatrical Release
         </div>
-        <span class="schedule-date-pill">${theatricalDate || 'TBA (Not on TMDb)'}</span>
+        <span class="schedule-date-pill">${theatricalDate || 'Not announced'}</span>
       </div>
       <div class="schedule-row-item">
         <div class="schedule-row-label">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>
           Digital / Streaming Release
         </div>
-        <span class="schedule-date-pill">${digitalDate || 'TBA (Not on TMDb)'}</span>
+        <span class="schedule-date-pill">${digitalDate || 'Not announced'}</span>
       </div>
       <div class="schedule-row-item">
         <div class="schedule-row-label">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z"/></svg>
           Physical Disc Release
         </div>
-        <span class="schedule-date-pill">${physicalDate || 'TBA (Not on TMDb)'}</span>
+        <span class="schedule-date-pill">${physicalDate || 'Not announced'}</span>
       </div>
     </div>
   ` : '';
 
-  const hydraWatchUrl = `https://hydrahd.ws/index.php?menu=search&query=${encodeURIComponent(title)}`;
-  const isSaved = watchlist.some(i => parseInt(i.tmdb_id) === parseInt(id));
 
   const nextEp = details.next_episode_to_air;
   const lastEp = details.last_episode_to_air;
@@ -1545,25 +1506,6 @@ async function renderDetailsPage(details, id, mediaType) {
       `).join('')}
     </div>
   ` : '';
-
-  const detailsActionBtn = document.createElement('button');
-  if (isSaved) {
-    detailsActionBtn.className = 'g-btn g-btn-remove';
-    detailsActionBtn.innerHTML = 'Remove from Watchlist';
-    detailsActionBtn.onclick = async () => {
-      detailsActionBtn.disabled = true;
-      await removeItem(id);
-      openDetailsPage(id, mediaType, details);
-    };
-  } else {
-    detailsActionBtn.className = 'g-btn g-btn-add';
-    detailsActionBtn.innerHTML = 'Add to Watchlist';
-    detailsActionBtn.onclick = async () => {
-      detailsActionBtn.disabled = true;
-      await addItem({ tmdb_id: parseInt(id), type: mediaType, title, poster_path: posterPath, vote_average: parseFloat(rating), release_year: releaseDate.substring(0,4), overview });
-      openDetailsPage(id, mediaType, details);
-    };
-  }
 
   currentMediaTitle = title;
 
@@ -1646,6 +1588,21 @@ async function renderDetailsPage(details, id, mediaType) {
         <!-- Overview Synopsis -->
         <p style="font-size:1rem; line-height:1.65; color:var(--g-text); margin-bottom:1.75rem;">${escapeHtml(overview)}</p>
 
+        <!-- Scheduled Watch Reminder Banner (Placed right here above the Action Row) -->
+        ${reminderCardHTML}
+
+        <!-- Action Row Buttons -->
+        <div class="details-action-row" style="margin:1.5rem 0 1.5rem 0;">
+          <button class="g-btn" id="detailsSaveBtn" data-save-id="${id}" data-save-text="1"></button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', ...reminderArgs)}>
+            ${existingReminder ? 'Change reminder' : 'Remind me'}
+          </button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openRatingModal', id, title)}>Rate and review</button>
+          <button class="g-btn g-btn-secondary" ${actionAttrs('openCommentModal', id, title)}>Comment</button>
+        </div>
+
+        <section id="watchSection" class="watch-section" aria-labelledby="watchHeading"></section>
+
         <!-- Release Dates Breakdown (Movies only) -->
         ${releaseDatesHTML}
 
@@ -1681,26 +1638,6 @@ async function renderDetailsPage(details, id, mediaType) {
               <div>${escapeHtml(createdBy)}</div>
             </div>
           </div>
-          <div class="overview-cell overview-subrow">
-            <label>TMDB ID</label>
-            <div>${id}</div>
-          </div>
-        </div>
-
-        <!-- Scheduled Watch Reminder Banner (Placed right here above the Action Row) -->
-        ${reminderCardHTML}
-
-        <!-- Action Row Buttons -->
-        <div class="details-action-row" style="margin:1.5rem 0 1.5rem 0;">
-          <span id="detailsSaveBtnSlot"></span>
-          <a href="${hydraWatchUrl}" target="_blank" rel="noopener" class="g-btn g-btn-hydra" style="text-decoration:none;">
-            Watch Free on HydraHD
-          </a>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openReminderModal', ...reminderArgs)}>
-            ⏰ ${existingReminder ? 'Reschedule' : 'Remind Me'}
-          </button>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openRatingModal', id, title)}>Rate & Review</button>
-          <button class="g-btn g-btn-secondary" ${actionAttrs('openCommentModal', id, title)}>Add Comment</button>
         </div>
 
         <!-- Added Reviews & Comments Feed -->
@@ -1715,8 +1652,57 @@ async function renderDetailsPage(details, id, mediaType) {
     </div>
   `;
 
-  document.getElementById('detailsSaveBtnSlot').appendChild(detailsActionBtn);
+  document.getElementById('detailsSaveBtn').onclick = () => toggleSaved({
+    tmdb_id: parseInt(id), type: mediaType, title, poster_path: posterPath,
+    vote_average: details.vote_average, release_year: releaseDate === 'Unknown' ? '' : releaseDate, overview
+  });
+  updateSaveButtons();
+  renderWatchSection(details);
   loadCommentsAndRatings(id);
+}
+
+function watchCountry() {
+  return localStorage.getItem('vesper_country') || homeRegion(navigator.languages);
+}
+
+function renderWatchSection(details) {
+  const section = document.getElementById('watchSection');
+  const country = watchCountry();
+  const { groups, link } = watchOptions(details, country);
+  const countries = watchCountries(details, [country, homeRegion(navigator.languages)]);
+  const countryName = countries.find(c => c.code === country).name;
+  const loaded = Boolean(details['watch/providers']);
+
+  section.innerHTML = `
+    <div class="watch-head">
+      <h3 id="watchHeading">Where to watch</h3>
+      <label>Country
+        <select id="watchCountrySelect">
+          ${countries.map(c => `<option value="${escapeHtml(c.code)}"${c.code === country ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    ${groups.map(group => `
+      <div class="watch-group">
+        <h4>${group.label}</h4>
+        <ul>${group.services.map(s => {
+          const logo = tmdbImage(s.logo, 'w92');
+          return `<li>${logo ? `<img src="${logo}" alt="" loading="lazy">` : ''}${escapeHtml(s.name)}</li>`;
+        }).join('')}</ul>
+      </div>`).join('')}
+    ${groups.length ? '' : `<p class="watch-empty">${loaded
+      ? `No services list this in ${escapeHtml(countryName)} right now.`
+      : "Couldn't load where to watch this. Go back and open it again."}</p>`}
+    <p class="watch-credit">
+      ${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener">See watch options on TMDB</a>` : ''}
+      <span>Availability data from JustWatch</span>
+    </p>
+  `;
+  document.getElementById('watchCountrySelect').onchange = (e) => {
+    localStorage.setItem('vesper_country', e.target.value);
+    renderWatchSection(details);
+    document.getElementById('watchCountrySelect').focus();
+  };
 }
 
 /* ==========================================================================
@@ -1800,10 +1786,10 @@ async function saveRatingFromModal() {
       loadUserActivity();
     } else {
       const data = await res.json();
-      alert('Failed to submit rating: ' + (data.error || 'Server error'));
+      showError('Failed to submit rating: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Failed to submit rating: ' + e.message);
+    showError('Failed to submit rating: ' + e.message);
   }
 }
 
@@ -1843,7 +1829,7 @@ async function saveCommentFromModal() {
   if (!currentCommentTmdbId) return;
   if (!requireAuth("Please sign in with Google to post comments.")) return;
   const content = document.getElementById('modalCommentText').value.trim();
-  if (!content) return alert('Please enter a comment.');
+  if (!content) return showError('Please enter a comment.');
 
   try {
     const res = await apiFetch('/api/comments', {
@@ -1862,10 +1848,10 @@ async function saveCommentFromModal() {
       loadUserActivity();
     } else {
       const data = await res.json();
-      alert('Failed to post comment: ' + (data.error || 'Server error'));
+      showError('Failed to post comment: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Failed to post comment: ' + e.message);
+    showError('Failed to post comment: ' + e.message);
   }
 }
 
@@ -1950,16 +1936,20 @@ function setReminderPreset(preset) {
   dtInput.value = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 }
 
+function titleLink(id, mediaType) {
+  return `${location.origin}/?title=${mediaType}-${id}`;
+}
+
 function openGoogleCalendarReminderDirect(title, tmdbId, remindAt, note) {
-  if (!remindAt) return alert('No reminder date/time found.');
+  if (!remindAt) return showError('No reminder date/time found.');
   const startDate = new Date(remindAt);
-  if (isNaN(startDate.getTime())) return alert('Invalid date/time.');
+  if (isNaN(startDate.getTime())) return showError('Invalid date/time.');
   
   const endDate = new Date(startDate.getTime() + 2 * 60 * 60 * 1000);
   const formatGCal = (d) => d.toISOString().replace(/-|:|\.\d\d\d/g, "");
   const dates = `${formatGCal(startDate)}/${formatGCal(endDate)}`;
   const calTitle = `Watch: ${title}`;
-  const details = `${note || ''}\n\nStream on VESPER: https://hydrahd.com/watch/${tmdbId}`;
+  const details = `${note || ''}\n\n${titleLink(tmdbId, currentDetailsContext.mediaType)}`;
 
   const gcalUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(calTitle)}&dates=${dates}&details=${encodeURIComponent(details)}`;
   window.open(gcalUrl, '_blank', 'noopener');
@@ -1968,17 +1958,17 @@ function openGoogleCalendarReminderDirect(title, tmdbId, remindAt, note) {
 function openGoogleCalendarReminder() {
   const dtInput = document.getElementById('reminderDatetimeInput');
   const noteInput = document.getElementById('reminderNoteInput');
-  if (!dtInput || !dtInput.value) return alert('Please select a date and time first.');
+  if (!dtInput || !dtInput.value) return showError('Please select a date and time first.');
 
   const startDate = new Date(dtInput.value);
-  if (isNaN(startDate.getTime())) return alert('Invalid date/time.');
+  if (isNaN(startDate.getTime())) return showError('Invalid date/time.');
   
   const endDate = new Date(startDate.getTime() + 2 * 60 * 60 * 1000);
 
   const formatGCal = (d) => d.toISOString().replace(/-|:|\.\d\d\d/g, "");
   const dates = `${formatGCal(startDate)}/${formatGCal(endDate)}`;
   const title = `Watch: ${currentReminderMediaTitle}`;
-  const details = `${noteInput ? noteInput.value : ''}\n\nStream on VESPER: https://hydrahd.com/watch/${currentReminderTmdbId}`;
+  const details = `${noteInput ? noteInput.value : ''}\n\n${titleLink(currentReminderTmdbId, currentReminderMediaType)}`;
 
   const gcalUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(title)}&dates=${dates}&details=${encodeURIComponent(details)}`;
   window.open(gcalUrl, '_blank', 'noopener');
@@ -1993,7 +1983,7 @@ async function saveReminderFromModal() {
   const remindAt = dtInput ? dtInput.value : '';
   const note = noteInput ? noteInput.value.trim() : '';
 
-  if (!remindAt) return alert('Please select a date and time for your reminder.');
+  if (!remindAt) return showError('Please select a date and time for your reminder.');
 
   try {
     const remindAtUtc = new Date(remindAt).toISOString();
@@ -2013,8 +2003,9 @@ async function saveReminderFromModal() {
     });
 
     if (res.ok) {
+      const wasEditing = Boolean(editingReminderId);
       closeReminderModal();
-      alert(`⏰ Watch reminder ${editingReminderId ? 'updated' : 'set'} for "${currentReminderMediaTitle}"! You will receive an instant push notification at the scheduled time.`);
+      showNotice(wasEditing ? 'Reminder changed' : 'Reminder set');
       await loadUserReminders();
       if (currentWatchlistView === 'reminders') renderUserReminders();
       if (currentDetailsContext && currentDetailsContext.id === currentReminderTmdbId) {
@@ -2022,16 +2013,16 @@ async function saveReminderFromModal() {
       }
     } else {
       const data = await res.json().catch(() => ({}));
-      alert('Failed to set reminder: ' + (data.error || 'Server error'));
+      showError('Failed to set reminder: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Error setting reminder: ' + e.message);
+    showError('Error setting reminder: ' + e.message);
   }
 }
 
 async function deleteUserReminder(reminderId, reloadDetailsTmdbId = null, mediaType = 'movie') {
   if (!currentUser) return;
-  if (!confirm("Are you sure you want to delete this reminder?")) return;
+  if (!(await askToConfirm('Delete this reminder?', 'Delete reminder'))) return;
 
   try {
     const res = await apiFetch('/api/reminders/delete', {
@@ -2047,10 +2038,10 @@ async function deleteUserReminder(reminderId, reloadDetailsTmdbId = null, mediaT
       }
     } else {
       const data = await res.json().catch(() => ({}));
-      alert('Failed to delete reminder: ' + (data.error || 'Server error'));
+      showError('Failed to delete reminder: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Error deleting reminder: ' + e.message);
+    showError('Error deleting reminder: ' + e.message);
   }
 }
 
@@ -2072,7 +2063,7 @@ async function submitInlineReply(parentId, tmdbId, targetUserId) {
   const box = document.getElementById(`reply-box-${parentId}`);
   const input = box ? box.querySelector('textarea') : null;
   const content = input ? input.value.trim() : '';
-  if (!content) return alert('Please enter a reply.');
+  if (!content) return showError('Please enter a reply.');
 
   try {
     const res = await apiFetch('/api/comments', {
@@ -2093,10 +2084,10 @@ async function submitInlineReply(parentId, tmdbId, targetUserId) {
       loadUserActivity();
     } else {
       const data = await res.json();
-      alert('Failed to post reply: ' + (data.error || 'Server error'));
+      showError('Failed to post reply: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Failed to post reply: ' + e.message);
+    showError('Failed to post reply: ' + e.message);
   }
 }
 
@@ -2283,7 +2274,7 @@ async function loadCommentsAndRatings(tmdbId) {
 
 async function deleteUserRating(ratingId, tmdbId) {
   if (!currentUser) return;
-  if (!confirm("Are you sure you want to delete your review and rating?")) return;
+  if (!(await askToConfirm('Delete your review and rating?', 'Delete review'))) return;
 
   try {
     const res = await apiFetch('/api/ratings/delete', {
@@ -2297,16 +2288,16 @@ async function deleteUserRating(ratingId, tmdbId) {
       if (currentWatchlistView === 'rated') renderUserRatings();
     } else {
       const data = await res.json();
-      alert('Failed to delete rating: ' + (data.error || 'Server error'));
+      showError('Failed to delete rating: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Error deleting rating: ' + e.message);
+    showError('Error deleting rating: ' + e.message);
   }
 }
 
 async function deleteUserComment(commentId, tmdbId) {
   if (!currentUser) return;
-  if (!confirm("Are you sure you want to delete this comment?")) return;
+  if (!(await askToConfirm('Delete this comment?', 'Delete comment'))) return;
 
   try {
     const res = await apiFetch('/api/comments/delete', {
@@ -2320,10 +2311,10 @@ async function deleteUserComment(commentId, tmdbId) {
       if (currentWatchlistView === 'commented') renderUserComments();
     } else {
       const data = await res.json();
-      alert('Failed to delete comment: ' + (data.error || 'Server error'));
+      showError('Failed to delete comment: ' + (data.error || 'Server error'));
     }
   } catch (e) {
-    alert('Error deleting comment: ' + e.message);
+    showError('Error deleting comment: ' + e.message);
   }
 }
 
@@ -2427,7 +2418,7 @@ async function connectUser(receiverUid) {
       await loadSocialData();
     }
   } catch (e) {
-    alert('Failed to connect: ' + e.message);
+    showError('Failed to connect: ' + e.message);
   }
 }
 
@@ -2443,7 +2434,7 @@ async function disconnectUser(targetUid) {
       await loadSocialData();
     }
   } catch (e) {
-    alert('Failed to disconnect: ' + e.message);
+    showError('Failed to disconnect: ' + e.message);
   }
 }
 
@@ -2467,7 +2458,7 @@ async function viewFriendWishlist(uid, name) {
 
     gridEl.innerHTML = '';
     items.forEach(item => {
-      const card = createMediaCard(item, false, true, uid);
+      const card = createMediaCard(item, { friendUid: uid });
       gridEl.appendChild(card);
     });
   } catch (e) {
@@ -2483,30 +2474,23 @@ async function loadRecommendations() {
   if (!container) return;
 
   if (watchlist.length === 0) {
-    container.innerHTML = `<div class="empty-state"><p>Add items to your watchlist to receive movie & TV recommendations!</p></div>`;
+    container.innerHTML = `<div class="empty-state"><p>Save a few titles you like and suggestions will show up here.</p></div>`;
     return;
   }
 
-  container.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Generating personalized recommendations...</p></div>`;
-
-  // Fetch recommendations for the most recent item in user's watchlist
-  const seedItem = watchlist[0];
+  container.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Finding suggestions...</p></div>`;
   try {
-    const res = await fetch(`/api/recommendations?type=${seedItem.type || 'movie'}&id=${seedItem.tmdb_id}`);
-    const data = await res.json();
-
-    if (!res.ok || !data.results || data.results.length === 0) {
-      container.innerHTML = `<div class="empty-state"><p>No recommendations found for ${escapeHtml(seedItem.title)}.</p></div>`;
+    const res = await apiFetch('/api/for-you');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const suggestions = await res.json();
+    if (suggestions.length === 0) {
+      container.innerHTML = `<div class="empty-state"><p>No suggestions yet. Save a few more titles you like.</p></div>`;
       return;
     }
-
-    container.innerHTML = '';
-    data.results.slice(0, 12).forEach(item => {
-      const card = createMediaCard(item, false);
-      container.appendChild(card);
-    });
+    container.replaceChildren(...suggestions.map(item => createMediaCard(item)));
   } catch (e) {
-    container.innerHTML = `<div class="empty-state"><p style="color:var(--g-red);">Error fetching recommendations.</p></div>`;
+    console.error('Error loading suggestions:', e);
+    container.innerHTML = `<div class="empty-state"><p>Couldn't load suggestions. Check your connection, then open this tab again.</p></div>`;
   }
 }
 

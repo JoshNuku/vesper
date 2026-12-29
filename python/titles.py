@@ -50,6 +50,7 @@ def _release_dates(item, get):
         dates = _episode_dates(get(f"tv/{item['tmdb_id']}"))
     else:
         dates = _movie_dates(get(f"movie/{item['tmdb_id']}", append_to_response="release_dates"))
+    dates = [(date.fromisoformat(day), label) for day, label in dates]
     _dates_cache[key] = (time.monotonic() + CACHE_SECONDS, dates)
     return dates
 
@@ -73,12 +74,12 @@ def upcoming(items, get, today):
     first, last = today, today + timedelta(days=UPCOMING_DAYS)
     found = []
     for item, dates in zip(items, _try_each(lambda i: _release_dates(i, get), items)):
-        due = [(day, label) for day, label in dates or [] if first <= date.fromisoformat(day) <= last]
+        due = [(day, label) for day, label in dates or [] if first <= day <= last]
         if due:
             day, label = min(due)
             found.append({
                 "tmdb_id": item["tmdb_id"], "type": item.get("type"), "title": item.get("title"),
-                "poster_path": item.get("poster_path"), "date": day, "label": label,
+                "poster_path": item.get("poster_path"), "date": day.isoformat(), "label": label,
             })
     return sorted(found, key=lambda f: f["date"])[:UPCOMING_LIMIT]
 
