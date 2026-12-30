@@ -46,6 +46,7 @@ from db import (  # noqa: E402
     mark_reminder_sent, delete_custom_reminder, claim_alert, release_alert,
     save_subscription, delete_subscription, get_notifications, mark_notifications_read, get_events, get_post, set_like,
     get_requests, connection_state, is_blocked, has_blocked, set_block, get_blocked, befriend, get_invite_code, get_inviter, add_report, delete_account,
+    get_open_reports, close_report, count_people, list_people,
 )
 
 PORT = int(os.getenv("PORT", 8000))
@@ -444,6 +445,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
 
     def leave(self, me, body):
         self._check_password(me, body, "leave")
+        if me['uid'] == admin_uid():  # or anyone could sign up with the name and take over
+            raise HttpError(400, "You look after Vesper. Change ADMIN_USERNAME on the server first.")
         delete_account(me['uid'])
         return {"status": "success"}
 
@@ -745,17 +748,59 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             if not post:
                 raise HttpError(404, "That post is gone.")
             about, reported, words = f"{kind}:{int(body['id'])}", post['user_id'], post['text'] or ''
-            media_type = post['type'] or get_media_brief(post['tmdb_id'])['type']
-            url = alerts.title_path(media_type, post['tmdb_id'])
         else:
-            about, reported, words, url = f"person:{body['uid']}", str(body['uid']), '', f"/?person={urllib.parse.quote(str(body['uid']))}"
+            about, reported, words = f"person:{body['uid']}", str(body['uid']), ''
         person = get_user(reported)
         if not person:
             raise HttpError(404, "User not found.")
         self._may_bother(me)
         if add_report(me['uid'], about, reported, reason, words) and admin_uid():
             said = f': "{words[:120]}"' if words else ''
-            alerts.deliver(admin_uid(), f"Report: {reason}", f"{display_name(person)}{said}", url=url)
+            alerts.deliver(admin_uid(), f"Report: {reason}", f"{display_name(person)}{said}", url="/?tab=admin")
+        return {"status": "success"}
+
+    # --- Looking after Vesper: only for ADMIN ---
+
+    @staticmethod
+    def _only_admin(me):
+        if me['uid'] != admin_uid():
+            raise HttpError(403, "This page isn't for you.")
+
+    def admin(self, me, q):
+        self._only_admin(me)
+        reports = get_open_reports()
+        for report in reports:
+            kind, _, which = report['about'].partition(':')
+            post = get_post(kind, int(which)) if kind != 'person' else None
+            report['gone'] = kind != 'person' and not post
+            report['url'] = (f"/?person={urllib.parse.quote(which)}" if kind == 'person' else None if not post
+                             else alerts.title_path(post['type'] or get_media_brief(post['tmdb_id'])['type'], post['tmdb_id']))
+        return {"counts": count_people(bot.UID), "reports": reports}
+
+    def admin_people(self, me, q):
+        self._only_admin(me)
+        return list_people(bot.UID, q.get('query') or '')
+
+    def admin_report(self, me, body):
+        self._only_admin(me)
+        about, action = str(body.get('about') or ''), body.get('action')
+        found = re.fullmatch(r"(person|rated|commented):(.+)", about)
+        if not found or action not in ('ignore', 'delete') or (action == 'delete' and found[1] == 'person'):
+            raise HttpError(400, "Unknown action.")
+        if action == 'delete':
+            post_id = require_id(found[2], 'about')
+            (delete_rating if found[1] == 'rated' else delete_comment)(post_id, self._owner(me, found[1], post_id))
+        close_report(about)
+        return {"status": "success"}
+
+    def admin_close(self, me, body):
+        self._only_admin(me)
+        uid = require(body.get('uid'), "Missing uid.")
+        if uid in (me['uid'], bot.UID):
+            raise HttpError(400, "This account can't be closed.")
+        if not get_user(uid):
+            raise HttpError(404, "User not found.")
+        delete_account(uid)
         return {"status": "success"}
 
     def find_users(self, me, q):
@@ -950,6 +995,8 @@ GET_ROUTES = {
     '/api/watchlist': (CustomHandler.watchlist, False),
     '/api/profile': (CustomHandler.profile_page, False),
     '/api/requests': (CustomHandler.requests, False),
+    '/api/admin': (CustomHandler.admin, False),
+    '/api/admin/people': (CustomHandler.admin_people, False),
     '/api/blocks': (CustomHandler.blocks, False),
     '/api/invite': (CustomHandler.invite, False),
     '/api/invite/from': (CustomHandler.invite_from, True),
@@ -979,6 +1026,8 @@ POST_ROUTES = {
     '/api/user/settings': (CustomHandler.settings, False),
     '/api/like': (CustomHandler.like, False),
     '/api/block': (CustomHandler.block, False),
+    '/api/admin/report': (CustomHandler.admin_report, False),
+    '/api/admin/close': (CustomHandler.admin_close, False),
     '/api/report': (CustomHandler.report, False),
     '/api/invite/accept': (CustomHandler.accept_invite, False),
     '/api/account/delete': (CustomHandler.leave, False),

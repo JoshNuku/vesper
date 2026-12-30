@@ -10,6 +10,7 @@ test('shared links, invites and people have their own addresses', () => {
   assert.deepEqual(placeFromUrl('/t/movie-603'), { title: { type: 'movie', id: 603 } });
   assert.deepEqual(placeFromUrl('/join/aB3_x-9'), { invite: 'aB3_x-9' });
   assert.deepEqual(placeFromUrl('/?person=ann-1'), { person: 'ann-1' });
+  assert.deepEqual(placeFromUrl('/?tab=admin'), { tab: 'admin' });
   for (const bad of ['/t/book-1', '/join/', '/join/a/b', '/join/<x>', '/?person=', '/?person=a%22b', 'https://x.test/join/abc']) assert.equal(placeFromUrl(bad), null, bad);
 });
 

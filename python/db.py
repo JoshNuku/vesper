@@ -1,6 +1,6 @@
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pool import Pool
 
@@ -434,7 +434,7 @@ def init_db():
                               ("users", "mute_bot BOOLEAN DEFAULT FALSE"), ("users", "invite_code VARCHAR(32)"),
                               ("ratings", "spoiler BOOLEAN DEFAULT FALSE"), ("comments", "spoiler BOOLEAN DEFAULT FALSE"),
                               # Who caused it, so it can go when they leave
-                              ("notifications", "from_id VARCHAR(128)")):
+                              ("notifications", "from_id VARCHAR(128)"), ("reports", "handled BOOLEAN DEFAULT FALSE")):
             try:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
@@ -454,7 +454,7 @@ def init_db():
         for table, columns in (
                 ("blocks", f"blocker_id {person}, blocked_id {person}, PRIMARY KEY (blocker_id, blocked_id)"),
                 ("reports", f"reporter_id {person}, about VARCHAR(160) NOT NULL, reported_id {person}, reason VARCHAR(20) NOT NULL, "
-                            "words TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (reporter_id, about)"),
+                            "words TEXT, handled BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (reporter_id, about)"),
                 ("watched", f"user_id {person}, {title}, title TEXT NOT NULL, poster_path TEXT, vote_average NUMERIC, release_year VARCHAR(10), "
                             "watched_at TIMESTAMP NOT NULL, PRIMARY KEY (user_id, tmdb_id, type)"),
                 ("episodes", f"user_id {person}, tmdb_id INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL, "
@@ -807,6 +807,38 @@ def add_report(reporter, about, reported, reason, words):
     """False if they had already reported it."""
     return _query("INSERT INTO reports (reporter_id, about, reported_id, reason, words) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING;",
                   (reporter, about, reported, reason, words)) == 1
+
+def get_open_reports():
+    """Newest first, one entry for each post or person however many reported it."""
+    rows = _query("""SELECT r.about, r.reason, r.words, u.uid, u.display_name, u.photo_url FROM reports r JOIN users u ON u.uid = r.reported_id
+                     WHERE COALESCE(r.handled, FALSE) = ? ORDER BY r.created_at DESC;""", (False,), fetch=True)
+    found = {}
+    for about, reason, words, *person in rows:
+        entry = found.setdefault(about, {"about": about, "words": words, "user": _people([person])[0], "reasons": [], "count": 0})
+        entry["count"] += 1
+        if reason not in entry["reasons"]:
+            entry["reasons"].append(reason)
+    return list(found.values())
+
+def close_report(about):
+    _query("UPDATE reports SET handled = ? WHERE about = ?;", (True, about))
+
+def count_people(bot_uid):
+    """Everyone, those who joined in the last seven days, and what people have posted."""
+    week = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    return dict(zip(("people", "week", "posts"), _query("""
+        SELECT (SELECT COUNT(*) FROM users WHERE uid <> ?), (SELECT COUNT(*) FROM users WHERE uid <> ? AND created_at >= ?),
+               (SELECT COUNT(*) FROM comments WHERE user_id <> ? AND parent_id IS NULL) + (SELECT COUNT(*) FROM ratings WHERE user_id <> ?);""",
+        (bot_uid, bot_uid, week, bot_uid, bot_uid), fetch=True)[0]))
+
+def list_people(bot_uid, query=""):
+    """Newest first."""
+    rows = _query("""
+        SELECT u.uid, u.display_name, u.photo_url, u.created_at,
+               (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.uid AND c.parent_id IS NULL) + (SELECT COUNT(*) FROM ratings r WHERE r.user_id = u.uid)
+        FROM users u WHERE u.uid <> ? AND LOWER(u.display_name) LIKE ? ORDER BY u.created_at DESC, u.uid LIMIT 200;""",
+        (bot_uid, f"%{query.lower()}%"), fetch=True)
+    return [{**_people([r[:3]])[0], "joined": str(r[3])[:10], "posts": r[4]} for r in rows]
 
 # Every column that says whose row it is
 OWNED = (("watchlist", "user_id"), ("ratings", "user_id"), ("comments", "user_id"), ("custom_reminders", "user_id"), ("sent_alerts", "user_id"),

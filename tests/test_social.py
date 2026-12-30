@@ -115,12 +115,12 @@ class ReportTest(SocialTestCase):
         body = {"kind": "commented", "id": 1, "reason": "abuse"}
         self.assertEqual([self.post("/api/report", body, "ann")[0] for _ in range(2)], [200, 200])
         self.assertEqual(self.inbox("cat"), [("Report: abuse", 'bob: "horrid words"')])
-        self.assertEqual(self.get("/api/notifications", "cat")["items"][0]["url"], "/?title=movie-603")
+        self.assertEqual(self.get("/api/notifications", "cat")["items"][0]["url"], "/?tab=admin")
         self.assertEqual(self.inbox("bob"), [])
 
     def test_people_can_be_reported_too(self):
         self.assertEqual(self.post("/api/report", {"uid": "bob", "reason": "spam"}, "ann")[0], 200)
-        self.assertEqual(self.get("/api/notifications", "cat")["items"][0]["url"], "/?person=bob")
+        self.assertEqual(self.inbox("cat"), [("Report: spam", "bob")])
 
     def test_bad_reports_are_refused(self):
         for body in ({"kind": "commented", "id": 1, "reason": "<b>"}, {"reason": "spam"}, {"kind": "x", "id": 1, "reason": "spam"}):
@@ -139,6 +139,89 @@ class ReportTest(SocialTestCase):
         db.add_comment("cat", 603, "a reply", parent_id=1)
         self.post("/api/comments/delete", {"comment_id": 1}, "ann")
         self.assertIsNotNone(db.get_comment(2))
+
+
+class AdminTest(SocialTestCase):
+    def setUp(self):
+        super().setUp()
+        self.patch(server, "ADMIN", new="cat")
+        db.add_comment("bob", 603, "horrid words", media_type="movie")
+        for who, reason in (("ann", "abuse"), ("cat", "spam")):
+            self.post("/api/report", {"kind": "commented", "id": 1, "reason": reason}, who)
+        self.post("/api/report", {"uid": "bob", "reason": "other"}, "ann")
+
+    def reports(self):
+        return self.get("/api/admin", "cat")["reports"]
+
+    def test_nobody_else_gets_in(self):
+        for user, wanted in (("ann", 403), (None, 401)):
+            self.assertEqual(self.call("GET", "/api/admin", user=user)[0], wanted)
+            self.assertEqual(self.call("GET", "/api/admin/people", user=user)[0], wanted)
+            self.assertEqual(self.call("POST", "/api/admin/report", {"about": "commented:1", "action": "delete"}, user)[0], wanted)
+            self.assertEqual(self.call("POST", "/api/admin/close", {"uid": "bob"}, user)[0], wanted)
+        self.assertIsNotNone(db.get_comment(1))
+        self.assertIsNotNone(db.get_user("bob"))
+
+    def test_nobody_gets_in_when_no_owner_is_set(self):
+        self.patch(server, "ADMIN", new="")
+        self.assertEqual(self.call("GET", "/api/admin", user="cat")[0], 403)
+
+    def test_reports_about_one_thing_are_one_entry(self):
+        found = {r["about"]: r for r in self.reports()}
+        self.assertEqual(set(found), {"commented:1", "person:bob"})
+        post = found["commented:1"]
+        self.assertEqual((sorted(post["reasons"]), post["count"], post["words"], post["url"], post["user"]["display_name"]),
+                         (["abuse", "spam"], 2, "horrid words", "/?title=movie-603", "bob"))
+        self.assertEqual(found["person:bob"]["url"], "/?person=bob")
+        self.assertNotIn("ann", str(self.reports()))  # who reported it isn't needed
+
+    def test_ignoring_a_report_keeps_the_post(self):
+        self.assertEqual(self.post("/api/admin/report", {"about": "commented:1", "action": "ignore"}, "cat")[0], 200)
+        self.assertEqual([r["about"] for r in self.reports()], ["person:bob"])
+        self.assertIsNotNone(db.get_comment(1))
+
+    def test_deleting_the_post_closes_the_report(self):
+        self.post("/api/admin/report", {"about": "commented:1", "action": "delete"}, "cat")
+        self.assertIsNone(db.get_comment(1))
+        self.assertEqual([r["about"] for r in self.reports()], ["person:bob"])
+
+    def test_a_post_already_gone_says_so(self):
+        self.post("/api/comments/delete", {"comment_id": 1}, "bob")
+        self.assertEqual({r["about"]: r["gone"] for r in self.reports()}, {"commented:1": True, "person:bob": False})
+        self.assertEqual(self.post("/api/admin/report", {"about": "commented:1", "action": "delete"}, "cat")[0], 200)
+
+    def test_bad_actions_are_refused(self):
+        for body in ({"about": "commented:1", "action": "x"}, {"about": "person:bob", "action": "delete"}, {"action": "ignore"}):
+            self.assertEqual(self.post("/api/admin/report", body, "cat")[0], 400, body)
+
+    def test_who_has_signed_up(self):
+        db.ensure_bot("vesper", "Vesper", "")
+        db._query("UPDATE users SET created_at = '2020-01-01 10:00:00' WHERE uid = 'ann';")
+        self.assertEqual(self.get("/api/admin", "cat")["counts"], {"people": 3, "week": 2, "posts": 1})
+        people = self.get("/api/admin/people", "cat")
+        self.assertEqual((people[-1]["uid"], people[-1]["joined"]), ("ann", "2020-01-01"))
+        self.assertEqual({p["uid"]: p["posts"] for p in people}, {"ann": 0, "bob": 1, "cat": 0})
+        self.assertEqual(set(people[0]), {"uid", "display_name", "photo_url", "joined", "posts"})
+        self.assertEqual([p["uid"] for p in self.get("/api/admin/people?query=BO", "cat")], ["bob"])
+
+    def test_closing_an_account(self):
+        token = f"Bearer {auth.start_session('bob')}"
+        self.assertEqual(auth.verify_token(token)["uid"], "bob")
+        self.assertEqual(self.post("/api/admin/close", {"uid": "bob"}, "cat")[0], 200)
+        self.assertIsNone(db.get_user("bob"))
+        self.assertEqual(self.reports(), [])
+        with self.assertRaises(auth.AuthError):  # signed out everywhere
+            auth.verify_token(token)
+
+    def test_the_owner_and_the_bot_cannot_be_closed(self):
+        db.ensure_bot("vesper", "Vesper", "")
+        for uid, wanted in (("cat", 400), ("vesper", 400), ("nobody", 404), (None, 400)):
+            self.assertEqual(self.post("/api/admin/close", {"uid": uid}, "cat")[0], wanted, uid)
+
+    def test_the_owner_cannot_leave_the_name_free_for_someone_else(self):
+        db._query("UPDATE users SET password_hash = ? WHERE uid = 'cat';", (auth.hash_password("right one"),))
+        self.assertEqual(self.post("/api/account/delete", {"password": "right one"}, "cat")[0], 400)
+        self.assertIsNotNone(db.get_user("cat"))
 
 
 class LeavingTest(SocialTestCase):

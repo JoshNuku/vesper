@@ -34,7 +34,7 @@ function placeFromUrl(url) {
   if (title) return { title: { type: title[1], id: Number(title[2]) } };
   const person = params.get('person') || '';
   if (/^[\w-]{1,128}$/.test(person)) return { person };
-  const tabs = new Map([['home', 'home'], ['watchlist', 'watchlist'], ['discover', 'search'], ['friends', 'social'], ['notifications', 'inbox']]);
+  const tabs = new Map([['home', 'home'], ['watchlist', 'watchlist'], ['discover', 'search'], ['friends', 'social'], ['notifications', 'inbox'], ['admin', 'admin']]);
   const tab = tabs.get(params.get('tab'));
   return tab ? { tab } : null;
 }

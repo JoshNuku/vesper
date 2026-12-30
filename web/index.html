@@ -313,6 +313,27 @@
       <div id="detailsPageContent"></div>
     </div>
 
+    <!-- For whoever looks after Vesper: admin.js fills it in -->
+    <div id="adminPage" class="page-view" style="display: none;">
+      <div class="details-nav-bar">
+        <button type="button" class="icon-btn" onclick="goBack()" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+      </div>
+      <h2 class="profile-name admin-title">Admin</h2>
+      <p id="adminCounts" class="profile-facts"></p>
+      <section class="home-section">
+        <h2>Reports</h2>
+        <div id="adminReports"></div>
+      </section>
+      <section class="home-section">
+        <h2>Who's signed up</h2>
+        <div class="search-box">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="text" id="adminSearch" aria-label="Search everyone by name" placeholder="Search by name" enterkeyhint="search" oninput="searchAdmin()">
+        </div>
+        <div id="adminPeople" class="user-list"></div>
+      </section>
+    </div>
+
     <!-- A person's profile -->
     <div id="profilePage" class="page-view" style="display: none;">
       <div class="details-nav-bar">
@@ -459,6 +480,10 @@
           <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
           <span class="setting-text"><strong>New recovery code</strong></span>
         </button>
+        <button type="button" id="adminRow" class="setting-row" onclick="openAdmin()" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg>
+          <span class="setting-text"><strong>Admin</strong><small>Reports and who's signed up</small></span>
+        </button>
         <button type="button" class="setting-row" onclick="openBlocked()">
           <svg class="icon" aria-hidden="true"><use href="#i-block"/></svg>
           <span class="setting-text"><strong>Blocked people</strong></span>
@@ -581,6 +606,7 @@
   <script src="/notify.js"></script>
   <script src="/social.js"></script>
   <script src="/watched.js"></script>
+  <script src="/admin.js"></script>
   <script src="/app.js"></script>
 </body>
 

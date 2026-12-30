@@ -103,7 +103,7 @@ async function startSession() {
     const place = linkedPlace;
     forgetLink();
     openPlace(place);
-  } else if (!alreadyOpen && !detailsOpen() && !profileOpen()) { // they may have opened a title while this loaded
+  } else if (!alreadyOpen && !pageNow()) { // they may have opened a title while this loaded
     enterAppDirectly(activeTab);
   }
   if (!currentUser.onboarded) openWelcome();
@@ -164,6 +164,7 @@ function openPlace(place) {
   const target = typeof place === 'string' ? placeFromUrl(place) : place;
   if (!target) return switchTab('home');
   if (target.invite) return useInvite(target.invite);
+  if (target.tab === 'admin') return openAdmin();
   if (target.person) return openProfile(target.person);
   return target.title ? openDetailsPage(target.title.id, target.title.type) : switchTab(target.tab);
 }
@@ -187,7 +188,7 @@ function endSession() {
   listState = 'loading';
   activityReady = false;
   // Nothing of theirs may be left for the next person to sign in here
-  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'requestsList', 'keepWatchingList', 'paneBody', 'userSearchResults', 'profileContent', 'detailsPageContent']
+  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'requestsList', 'keepWatchingList', 'paneBody', 'adminCounts', 'adminReports', 'adminPeople', 'userSearchResults', 'profileContent', 'detailsPageContent']
     .forEach(id => { document.getElementById(id).innerHTML = ''; });
   currentDetailsContext = null;
   shownProfile = null;
@@ -372,6 +373,7 @@ async function closeWelcome() {
 }
 
 function openSettings() {
+  document.getElementById('adminRow').hidden = !currentUser.is_admin;
   document.getElementById('publicProfileToggle').checked = currentUser.is_public !== false;
   document.getElementById('botToggle').checked = !currentUser.mute_bot;
   document.getElementById('settingsModal').style.display = 'flex';
@@ -576,6 +578,7 @@ let scrollBeforeDetails = 0;
 function showPage(name) {
   document.getElementById('detailsPage').style.display = name === 'title' ? 'block' : 'none';
   document.getElementById('profilePage').style.display = name === 'profile' ? 'block' : 'none';
+  document.getElementById('adminPage').style.display = name === 'admin' ? 'block' : 'none';
   document.querySelector('.main-content-wrapper').style.display = name ? 'none' : 'block';
 }
 
@@ -2021,7 +2024,7 @@ const ACTIONS = {
   openPlace, openDetailsPage, goBack, openProfile, showProfileTab, connectUser, disconnectUser,
   pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
   toggleWatched, showSpoiler, tickSeason, setEpisodes, acceptFriend, dropRequest, openMenu, chooseReport, sendReport, blockPerson, unblockPerson,
-  shareTitle, openTogether, planTogether, openPick, nextPick, openPicked, askPicked,
+  settleReport, closeAccount, shareTitle, openTogether, planTogether, openPick, nextPick, openPicked, askPicked,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect, aboutBot
 };
 
@@ -2134,6 +2137,7 @@ async function refreshScreen() {
     return;
   }
   if (profileOpen()) return redrawProfile();
+  if (adminOpen()) return loadAdmin();
   const category = document.querySelector('#searchTab .discover-pill.active');
   await {
     home: () => Promise.all([loadWatchlist(), loadFeed()]),

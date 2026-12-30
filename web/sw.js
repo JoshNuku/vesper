@@ -1,7 +1,7 @@
 /* Keeps a copy of the app itself for offline use, and shows notifications.
    API replies are private, so they are never stored here. */
 const CACHE = 'vesper-__VERSION__'; // the server fills this in, and it changes with every update
-const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/social.js', '/watched.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
+const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/social.js', '/watched.js', '/admin.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
   '/about', '/terms', '/privacy', '/page.js', '/images/logo.svg'];
 const LIBRARIES = ['https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
 

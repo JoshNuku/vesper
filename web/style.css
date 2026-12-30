@@ -4455,3 +4455,28 @@ span.person-open {
     font-size: 0.9375rem;
   }
 }
+
+/* Admin */
+.admin-title {
+  margin-top: 0;
+}
+
+#adminPage .home-section {
+  margin-top: 2rem;
+}
+
+.report {
+  padding: 0.5rem 0 1rem;
+  border-bottom: 1px solid var(--g-border);
+}
+
+.report > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+#adminPage .search-box {
+  margin-bottom: 0.75rem;
+}
