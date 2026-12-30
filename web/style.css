@@ -217,12 +217,11 @@ input:focus {
 /* Buttons — Sleek Landing-Page Pill Style */
 .g-btn {
   border: none;
-  padding: 0.65rem 1.45rem;
+  padding: 0.6rem 1.4rem;
   border-radius: 30px;
   font-family: inherit;
-  font-weight: 600;
-  font-size: 0.9rem;
-  letter-spacing: -0.2px;
+  font-weight: 500;
+  font-size: 1rem;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -230,7 +229,7 @@ input:focus {
   gap: 0.5rem;
   transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
   white-space: nowrap;
-  min-height: 42px;
+  min-height: 46px;
   touch-action: manipulation;
   text-decoration: none;
   box-sizing: border-box;
@@ -245,30 +244,24 @@ input:focus {
   background-color: var(--g-surface) !important;
   border: 1px solid var(--g-border) !important;
   color: var(--g-text) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 :root:not([data-theme="light"]) .g-btn-secondary:hover {
   background-color: var(--g-surface-hover) !important;
   border-color: rgba(255, 255, 255, 0.3) !important;
   color: #ffffff !important;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
 }
 
 [data-theme="light"] .g-btn-secondary {
   background-color: #ffffff !important;
   border: 1px solid #e4e4e7 !important;
   color: #09090b !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
 [data-theme="light"] .g-btn-secondary:hover {
   background-color: #f4f4f5 !important;
   border-color: #d4d4d8 !important;
   color: #09090b !important;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
 }
 
 /* Danger / Remove Button (Subtle Muted Pill) */
@@ -276,30 +269,24 @@ input:focus {
   background-color: rgba(255, 255, 255, 0.04) !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   color: var(--g-subtext) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 :root:not([data-theme="light"]) .g-btn-danger:hover {
   background-color: rgba(239, 68, 68, 0.12) !important;
   border-color: rgba(239, 68, 68, 0.35) !important;
   color: #f87171 !important;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.2);
 }
 
 [data-theme="light"] .g-btn-danger {
   background-color: #ffffff !important;
   border: 1px solid #e4e4e7 !important;
   color: var(--g-subtext) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
 }
 
 [data-theme="light"] .g-btn-danger:hover {
   background-color: #fff1f2 !important;
   border-color: #fca5a5 !important;
   color: #e11d48 !important;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.15);
 }
 
 /* Section Header */
@@ -350,12 +337,12 @@ input:focus {
   color: var(--g-subtext);
 }
 
-.empty-state svg {
+.empty-state > svg {
   margin-bottom: 0.75rem;
   opacity: 0.75;
 }
 
-.empty-state svg:not([fill="none"]) {
+.empty-state > svg:not([fill="none"]) {
   fill: var(--g-subtext);
 }
 
@@ -431,11 +418,6 @@ input:focus {
     gap: 0.75rem;
   }
 
-  .g-btn {
-    font-size: 0.85rem;
-    padding: 0.55rem 0.85rem;
-    min-height: 40px;
-  }
 }
 
 /* ==========================================================================
@@ -1133,11 +1115,6 @@ input:focus {
     gap: 0.6rem;
   }
 
-  .g-btn {
-    font-size: 0.8rem;
-    padding: 0.5rem 0.75rem;
-    min-height: 38px;
-  }
 }/* ==========================================================================
    Mobile Bottom Sheet for All Modals (<= 900px)
    ========================================================================== */
@@ -1239,9 +1216,6 @@ input:focus {
   }
 
   .modal-footer .g-btn {
-    min-height: 42px !important;
-    padding: 0.6rem 1.25rem !important;
-    font-size: 0.885rem !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -2269,30 +2243,24 @@ label.setting-row {
   background-color: #ffffff !important;
   color: #09090b !important;
   border: 1px solid #ffffff !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
 }
 
 :root:not([data-theme="light"]) .g-btn:not(.g-btn-secondary):not(.g-btn-danger):hover{
   background-color: #f4f4f5 !important;
   border-color: #f4f4f5 !important;
   opacity: 0.95;
-  transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(255, 255, 255, 0.2);
 }
 
 [data-theme="light"] .g-btn:not(.g-btn-secondary):not(.g-btn-danger){
   background-color: #09090b !important;
   color: #ffffff !important;
   border: 1px solid #09090b !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
 }
 
 [data-theme="light"] .g-btn:not(.g-btn-secondary):not(.g-btn-danger):hover{
   background-color: #18181b !important;
   border-color: #18181b !important;
   opacity: 0.95;
-  transform: translateY(-2px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
 }
 
 /* ==========================================================================
@@ -4060,4 +4028,18 @@ a.landing-logo {
   html {
     overscroll-behavior-y: contain;
   }
+}
+
+.g-btn .icon {
+  width: 20px;
+  height: 20px;
+  margin-left: -0.25rem;
+}
+
+.empty-state .g-btn {
+  margin-top: 1rem;
+}
+
+.watch-peek img {
+  box-shadow: 0 0 0 1px var(--g-border);
 }

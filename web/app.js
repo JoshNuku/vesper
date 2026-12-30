@@ -623,7 +623,7 @@ function renderWatchlist() {
       <div class="empty-state">
         <svg width="48" height="48" viewBox="0 0 24 24"><path d="M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
         <p>${currentWatchlistView === 'all' ? 'Nothing saved yet. Find something to watch and tap the bookmark on its poster.' : 'Nothing saved here yet.'}</p>
-        <button type="button" class="g-btn" onclick="switchTab('search')">Find titles</button>
+        <button type="button" class="g-btn" onclick="switchTab('search')"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Find titles</button>
       </div>
     `;
     return;
@@ -1760,7 +1760,7 @@ async function loadFeed() {
     } else if ((await friendsRes.json()).length) {
       message('Nothing from your friends yet.');
     } else {
-      message("Add a friend to see what they're saving and watching.", '<button type="button" class="g-btn" onclick="switchTab(\'social\')">Find friends</button>');
+      message("Add a friend to see what they're saving and watching.", '<button type="button" class="g-btn g-btn-secondary" onclick="switchTab(\'social\')"><svg class="icon" aria-hidden="true"><use href="#i-person-add"/></svg>Find friends</button>');
     }
   } catch (e) {
     console.error('Error loading the feed:', e);
