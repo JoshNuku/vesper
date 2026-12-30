@@ -429,7 +429,7 @@ def init_db():
         for table, column in (("ratings", "media_type VARCHAR(10)"), ("comments", "media_type VARCHAR(10)"),
                               ("users", "country VARCHAR(2)"),
                               # Empty for accounts made with Google, before usernames
-                              ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT")):
+                              ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT"), ("users", "recovery_hash VARCHAR(64)")):
             try:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
@@ -497,6 +497,24 @@ def get_login(username):
     """(uid, password hash) for a username, or (None, None)."""
     rows = _query("SELECT uid, password_hash FROM users WHERE username_key = ?;", (username.lower(),), fetch=True)
     return rows[0] if rows else (None, None)
+
+def set_recovery(uid, recovery_hash):
+    _query("UPDATE users SET recovery_hash = ? WHERE uid = ?;", (recovery_hash, uid))
+
+def recover_account(username, old_recovery, password_hash, new_recovery):
+    """Swap the password and code, sign out every device, and return the uid. None if the code is wrong."""
+    uid = get_login(username)[0]
+    # Checked and replaced in one step, so a code can't be used twice
+    if not uid or not _query("UPDATE users SET password_hash = ?, recovery_hash = ? WHERE uid = ? AND recovery_hash = ?;",
+                             (password_hash, new_recovery, uid, old_recovery)):
+        return None
+    _query("DELETE FROM sessions WHERE user_id = ?;", (uid,))
+    _query("DELETE FROM push_subscriptions WHERE user_id = ?;", (uid,))
+    return uid
+
+def get_password_hash(uid):
+    rows = _query("SELECT password_hash FROM users WHERE uid = ?;", (uid,), fetch=True)
+    return rows[0][0] if rows else None
 
 def add_session(token_hash, user_id, expires_at, now):
     _query("DELETE FROM sessions WHERE expires_at <= ?;", (now,))

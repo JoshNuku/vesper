@@ -97,6 +97,44 @@ class AccountTest(ServerTestCase):
         tries = [self.call("POST", "/api/login", {"username": "efua_1", "password": f"guess number {i}"})[0] for i in range(4)]
         self.assertEqual(tries, [403, 403, 403, 429])
 
+    def recover(self, code, name="efua_1", password="brand new one"):
+        return self.call("POST", "/api/recover", {"username": name, "code": code, "password": password})
+
+    def test_a_recovery_code_sets_a_new_password_once(self):
+        first = self.call("POST", "/api/signup", self.NEW)[1]
+        code = first["recovery_code"]
+        self.assertRegex(code, r"^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$")
+        self.assertNotIn(code.replace("-", ""), str(db._query("SELECT * FROM users;", fetch=True)).replace("-", ""))
+        status, back = self.recover(f" {code.lower().replace('-', ' ')} ")
+        self.assertEqual((status, back["user"]["uid"]), (200, first["user"]["uid"]))
+        self.assertNotEqual(back["recovery_code"], code)
+        self.assertEqual(self.call("POST", "/api/user/sync", {}, first["token"])[0], 401)  # signed out elsewhere
+        self.assertEqual(self.call("POST", "/api/user/sync", {}, back["token"])[0], 200)
+        self.assertEqual(self.call("POST", "/api/login", {"username": "efua_1", "password": "long enough"})[0], 403)
+        self.assertEqual(self.call("POST", "/api/login", {"username": "efua_1", "password": "brand new one"})[0], 200)
+        self.assertEqual(self.recover(code)[0], 403)
+
+    def test_wrong_recovery_codes_are_refused_then_slowed_down(self):
+        code = self.call("POST", "/api/signup", self.NEW)[1]["recovery_code"]
+        self.assertEqual(self.recover(code, password="short")[0], 400)
+        self.assertEqual([self.recover(c)[0] for c in ("AAAA-AAAA-AAAA-AAAA", None, ["x"], code)], [403, 403, 403, 429])
+        self.assertEqual(self.recover(code, name="nobody")[0], 403)
+        # Someone guessing codes can't stop the owner signing in
+        self.assertEqual(self.call("POST", "/api/login", {"username": "efua_1", "password": "long enough"})[0], 200)
+
+    def test_accounts_without_a_code_cannot_be_recovered(self):
+        for code in ("", None, "None"):
+            self.assertEqual(self.recover(code, name="ann")[0], 403)
+
+    def test_a_new_code_needs_the_password_and_replaces_the_old_one(self):
+        first = self.call("POST", "/api/signup", self.NEW)[1]
+        ask = lambda password: self.call("POST", "/api/recovery-code", {"password": password}, first["token"])
+        self.assertEqual(ask("not this one")[0], 403)
+        status, reply = ask("long enough")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.recover(first["recovery_code"])[0], 403)
+        self.assertEqual(self.recover(reply["recovery_code"])[0], 200)
+
     def test_changing_avatar(self):
         token = self.call("POST", "/api/signup", self.NEW)[1]["token"]
         self.assertEqual(self.call("POST", "/api/user/settings", {"avatar": "robot"}, token)[1]["photo_url"], "/images/avatars/robot.svg")
@@ -119,7 +157,7 @@ class SignInTest(ServerTestCase):
             "/api/user/sync", "/api/user/settings", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
             "/api/notifications/read", "/api/like", "/api/watchlist", "/api/watchlist/remove",
             "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
-            "/api/reminders", "/api/reminders/update", "/api/reminders/delete", "/api/logout")]
+            "/api/reminders", "/api/reminders/update", "/api/reminders/delete", "/api/logout", "/api/recovery-code")]
         calls += [("DELETE", p + "?user_id=ann&tmdb_id=1&rating_id=1&comment_id=1&reminder_id=1") for p in (
             "/api/watchlist", "/api/ratings", "/api/comments", "/api/reminders")]
         for method, path in calls:

@@ -153,25 +153,38 @@ function avatarChoices(group, chosen) {
     <label><input type="radio" name="${group}" value="${name}" aria-label="${name}"${name === chosen ? ' checked' : ''}><img src="/images/avatars/${name}.svg" alt=""></label>`).join('');
 }
 
-let creatingAccount = true;
+/* One pane does four jobs. Each lists its title, button, the link under it,
+   where that link goes, and the fields it needs besides the password. */
+const AUTH_MODES = {
+  signup: ['Create your account', 'Create account', 'I already have an account', 'signin', ['authAvatarGroup', 'authNameField', 'authHint', 'authTerms'], '/api/signup'],
+  signin: ['Welcome back', 'Sign in', 'Create an account instead', 'signup', ['authNameField', 'authForgot'], '/api/login'],
+  recover: ['Forgot your password?', 'Set new password', 'Back to sign in', 'signin', ['authNameField', 'authCodeField', 'authHint'], '/api/recover'],
+  code: ['New recovery code', 'Show my new code', '', '', ['authCodeNote'], '/api/recovery-code']
+};
+let authMode = 'signup';
 
-function openAuth(create = true) {
-  creatingAccount = create;
-  document.getElementById('authTitle').textContent = create ? 'Create your account' : 'Welcome back';
-  document.getElementById('authAvatars').innerHTML = create ? avatarChoices('newAvatar', AVATARS[Math.floor(Math.random() * AVATARS.length)]) : '';
-  document.getElementById('authAvatarGroup').hidden = !create;
-  document.getElementById('authHint').hidden = !create;
-  document.getElementById('authTerms').hidden = !create;
-  document.getElementById('authPassword').autocomplete = create ? 'new-password' : 'current-password';
-  document.getElementById('authSubmit').textContent = create ? 'Create account' : 'Sign in';
-  document.getElementById('authSwitch').textContent = create ? 'I already have an account' : 'Create an account instead';
-  document.getElementById('authError').textContent = '';
+function openAuth(mode = 'signup') {
+  authMode = mode;
+  const [title, submit, link, , fields] = AUTH_MODES[mode];
+  const text = { authTitle: title, authSubmit: submit, authSwitch: link, authError: '',
+    authPasswordLabel: { recover: 'New password', code: 'Your password' }[mode] || 'Password' };
+  Object.entries(text).forEach(([id, words]) => { document.getElementById(id).textContent = words; });
+  ['authAvatarGroup', 'authNameField', 'authCodeField', 'authHint', 'authTerms', 'authForgot', 'authCodeNote'].forEach(id => {
+    const part = document.getElementById(id);
+    part.hidden = !fields.includes(id);
+    part.querySelectorAll('input').forEach(input => { input.disabled = part.hidden; });
+  });
+  document.getElementById('authSwitch').hidden = !link;
+  document.getElementById('authAvatars').innerHTML = mode === 'signup' ? avatarChoices('newAvatar', AVATARS[Math.floor(Math.random() * AVATARS.length)]) : '';
+  document.getElementById('authPassword').value = '';
+  document.getElementById('authPassword').autocomplete = mode === 'signup' || mode === 'recover' ? 'new-password' : 'current-password';
   document.getElementById('authModal').style.display = 'flex';
 }
 
 function closeAuth() {
   document.getElementById('authModal').style.display = 'none';
   document.getElementById('authPassword').value = '';
+  document.getElementById('authCode').value = '';
 }
 
 function showPassword(button) {
@@ -186,26 +199,56 @@ async function submitAuth(event) {
   const button = document.getElementById('authSubmit');
   const error = document.getElementById('authError');
   const details = { username: document.getElementById('authUsername').value.trim(), password: document.getElementById('authPassword').value };
-  if (creatingAccount) {
+  if (authMode === 'recover') details.code = document.getElementById('authCode').value;
+  if (authMode === 'signup') {
     details.avatar = document.querySelector('[name=newAvatar]:checked').value;
     details.country = watchCountry();
   }
   error.textContent = '';
   button.disabled = true;
   try {
-    const res = await fetch(creatingAccount ? '/api/signup' : '/api/login', {
+    const send = authMode === 'code' ? apiFetch : fetch;
+    const res = await send(AUTH_MODES[authMode][5], {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details)
     });
     const reply = await res.json();
     if (!res.ok) throw new Error(reply.error);
-    localStorage.setItem('vesper_token', reply.token);
-    rememberUser(reply.user);
     closeAuth();
-    await startSession();
+    if (reply.token) {
+      localStorage.setItem('vesper_token', reply.token);
+      rememberUser(reply.user);
+    }
+    if (reply.recovery_code) await showRecoveryCode(reply.recovery_code);
+    if (reply.token) await startSession();
   } catch (e) {
     error.textContent = e instanceof TypeError ? "Couldn't reach Vesper. Check your connection and try again." : e.message;
   } finally {
     button.disabled = false;
+  }
+}
+
+/* Shown once: we only keep a hash of it. Resolves when the pane closes, however that happens. */
+function showRecoveryCode(code) {
+  const pane = document.getElementById('codeModal');
+  document.getElementById('recoveryCode').textContent = code;
+  pane.style.display = 'flex';
+  return new Promise(resolve => {
+    const closed = new MutationObserver(() => {
+      if (pane.style.display !== 'none') return;
+      closed.disconnect();
+      document.getElementById('recoveryCode').textContent = '';
+      resolve();
+    });
+    closed.observe(pane, { attributes: true, attributeFilter: ['style'] });
+  });
+}
+
+async function copyRecoveryCode() {
+  try {
+    await navigator.clipboard.writeText(document.getElementById('recoveryCode').textContent);
+    showNotice('Copied');
+  } catch (e) {
+    showError("Couldn't copy it. Write it down or take a screenshot.");
   }
 }
 
@@ -279,7 +322,7 @@ function requireAuth(customMessage = "Please sign in to access the dashboard and
   if (!currentUser) {
     showLandingPage();
     showNotice(customMessage);
-    openAuth(false);
+    openAuth('signin');
     return false;
   }
   return true;
@@ -391,7 +434,7 @@ const TABS = {
 function switchTab(tabName) {
   if (!currentUser) {
     showLandingPage();
-    openAuth(false);
+    openAuth('signin');
     return;
   }
   const landing = document.getElementById('landingPage');
@@ -899,7 +942,7 @@ let currentDetailsContext = null;
 async function openDetailsPage(id, mediaType, localItem = {}) {
   if (!currentUser) {
     showLandingPage();
-    openAuth(false);
+    openAuth('signin');
     return;
   }
   openDetailsView();
@@ -1754,7 +1797,8 @@ document.addEventListener('click', (e) => {
 
 /* Global Modal Dismissal on Outside Backdrop Click & Escape Key */
 window.addEventListener('click', (e) => {
-  if (e.target && e.target.classList.contains('modal-overlay')) {
+  // A stray tap mustn't lose the recovery code: it's only shown once
+  if (e.target && e.target.classList.contains('modal-overlay') && e.target.id !== 'codeModal') {
     e.target.style.display = 'none';
   }
 });

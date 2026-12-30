@@ -31,7 +31,7 @@ import auth  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
 from db import (  # noqa: E402
     init_db, get_db_status, load_watchlist, add_to_watchlist, remove_from_watchlist,
-    get_user, create_user, get_login, update_user_settings, get_public_users,
+    get_user, create_user, get_login, get_password_hash, set_recovery, recover_account, update_user_settings, get_public_users,
     get_user_connections, manage_connection, are_connected, can_view_watchlist,
     add_rating, get_ratings, delete_rating,
     add_comment, get_comments, get_comment, delete_comment, get_user_activity,
@@ -266,7 +266,47 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                            optional_country(body.get('country')))
         if not user:
             raise HttpError(409, "That username is taken.")
-        return {"token": auth.start_session(user['uid']), "user": user}
+        return self._signed_in(user['uid'], self._new_code(user['uid']))
+
+    def _new_code(self, uid):
+        code = auth.new_recovery_code()
+        set_recovery(uid, auth.recovery_hash(code))
+        return code
+
+    def _signed_in(self, uid, code=None):
+        reply = {"token": auth.start_session(uid), "user": get_user(uid)}
+        return {**reply, "recovery_code": code} if code else reply
+
+    def recover(self, me, body):
+        username, password = str(body.get('username') or '').strip(), body.get('password')
+        old = auth.recovery_hash(body.get('code'))
+        if not auth.valid_password(password):
+            raise HttpError(400, "Passwords need at least 8 characters.")
+        wrong = HttpError(403, "That username and recovery code don't match.")
+        if not auth.valid_username(username):
+            raise wrong
+        tries = f"recover {username.lower()}"
+        if not guesses.allow(tries):
+            raise HttpError(429, "Too many tries. Wait 15 minutes, then try again.")
+        if not old:
+            raise wrong
+        code = auth.new_recovery_code()
+        uid = recover_account(username, old, auth.hash_password(password), auth.recovery_hash(code))
+        if not uid:
+            raise wrong
+        guesses.clear(tries)
+        guesses.clear(username.lower())
+        return self._signed_in(uid, code)
+
+    def recovery_code(self, me, body):
+        tries = f"code {me['uid']}"
+        if not guesses.allow(tries):
+            raise HttpError(429, "Too many tries. Wait 15 minutes, then try again.")
+        password = body.get('password')
+        if not auth.valid_password(password) or not auth.password_matches(password, get_password_hash(me['uid'])):
+            raise HttpError(403, "That password isn't right.")
+        guesses.clear(tries)
+        return {"recovery_code": self._new_code(me['uid'])}
 
     def log_in(self, me, body):
         username, password = str(body.get('username') or '').strip(), body.get('password')
@@ -279,7 +319,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not auth.password_matches(password, saved):
             raise wrong
         guesses.clear(username.lower())
-        return {"token": auth.start_session(uid), "user": get_user(uid)}
+        return self._signed_in(uid)
 
     def log_out(self, me, body):
         auth.end_session(self.headers.get('Authorization'))
@@ -546,6 +586,8 @@ GET_ROUTES = {
 POST_ROUTES = {
     '/api/signup': (CustomHandler.sign_up, True),
     '/api/login': (CustomHandler.log_in, True),
+    '/api/recover': (CustomHandler.recover, True),
+    '/api/recovery-code': (CustomHandler.recovery_code, False),
     '/api/logout': (CustomHandler.log_out, False),
     '/api/user/sync': (CustomHandler.sync_user, False),
     '/api/user/settings': (CustomHandler.settings, False),

@@ -45,6 +45,18 @@ def password_matches(password, saved):
     return hmac.compare_digest(_scrypt(password, bytes.fromhex(salt)).hex(), expected)
 
 
+def new_recovery_code():
+    """Sixteen letters and digits, without the ones that look alike."""
+    letters = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(16))
+    return "-".join(letters[i:i + 4] for i in range(0, 16, 4))
+
+
+def recovery_hash(code):
+    """The codes are too long to guess, so a plain hash is enough. None if it isn't one."""
+    plain = re.sub(r"[\s-]", "", code).upper() if isinstance(code, str) else ""
+    return hashlib.sha256(plain.encode()).hexdigest() if re.fullmatch(r"[A-Z2-9]{16}", plain) else None
+
+
 class GuessLimit:
     """Allows a few tries per name, then none until the wait is over."""
 
