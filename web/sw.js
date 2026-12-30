@@ -1,7 +1,7 @@
 /* Keeps a copy of the app itself for offline use, and shows notifications.
    API replies are private, so they are never stored here. */
 const CACHE = 'vesper-__VERSION__'; // the server fills this in, and it changes with every update
-const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
+const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/social.js', '/watched.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
   '/about', '/terms', '/privacy', '/page.js', '/images/logo.svg'];
 const LIBRARIES = ['https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
 
@@ -18,11 +18,11 @@ self.addEventListener('activate', (event) => {
 /* Our own copy straight away, because the host can take a minute to wake up.
    Every update has a new version above, so the browser fetches the whole set
    again in the background and the next visit uses it. */
-async function appFile(request, key) {
+async function appFile(key) {
   const cache = await caches.open(CACHE);
   const saved = await cache.match(key);
   if (saved) return saved;
-  const fresh = await fetch(request);
+  const fresh = await fetch(key);
   if (fresh.ok) cache.put(key, fresh.clone());
   return fresh;
 }
@@ -44,7 +44,9 @@ self.addEventListener('fetch', (event) => {
   if (LIBRARIES.includes(url.origin)) {
     event.respondWith(library(request.url));
   } else if (url.origin === self.location.origin && (APP.includes(url.pathname) || url.pathname.startsWith('/images/avatars/'))) {
-    event.respondWith(appFile(request, url.pathname));
+    event.respondWith(appFile(url.pathname));
+  } else if (url.origin === self.location.origin && /^\/(t|join)\//.test(url.pathname)) {
+    event.respondWith(appFile('/')); // shared links open the app, which reads the address
   }
 });
 

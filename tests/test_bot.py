@@ -120,7 +120,7 @@ class BotAccountTest(ServerTestCase):
     def test_it_goes_quiet_when_friends_are_posting(self):
         self.bot_says(1, days_ago=2)
         self.bot_says(2, days_ago=1)
-        self.call("POST", "/api/connections", {"receiver_id": "bob"}, "ann")
+        self.befriend("ann", "bob")
         for number in range(10, 15):
             self.call("POST", "/api/comments", {"tmdb_id": number, "content": "hi", "media_type": "movie"}, "bob")
         self.assertEqual([p["text"] for p in self.feed() if p["user"]["bot"]], ["News 2"])

@@ -21,12 +21,19 @@ function timeAgo(iso, now = new Date()) {
   return days < 30 ? say(days, 'day') : new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/* Links in notifications look like /?title=tv-12 or /?tab=friends. */
+/* Links in notifications look like /?title=tv-12 or /?tab=friends. Shared ones
+   are /t/tv-12 and /join/code, so chat apps can show a name and picture. */
 function placeFromUrl(url) {
+  const shared = /^\/t\/((?:movie|tv)-\d{1,12})$/.exec(url || '');
+  if (shared) return placeFromUrl(`/?title=${shared[1]}`);
+  const invite = /^\/join\/([\w-]{1,32})$/.exec(url || '');
+  if (invite) return { invite: invite[1] };
   if (!/^\/(\?|$)/.test(url || '')) return null;
   const params = new URLSearchParams(url.slice(2));
   const title = (params.get('title') || '').match(/^(movie|tv)-(\d{1,12})$/);
   if (title) return { title: { type: title[1], id: Number(title[2]) } };
+  const person = params.get('person') || '';
+  if (/^[\w-]{1,128}$/.test(person)) return { person };
   const tabs = new Map([['home', 'home'], ['watchlist', 'watchlist'], ['discover', 'search'], ['friends', 'social'], ['notifications', 'inbox']]);
   const tab = tabs.get(params.get('tab'));
   return tab ? { tab } : null;
@@ -35,6 +42,8 @@ function placeFromUrl(url) {
 /* ---- This device ---- */
 
 const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isPhone = () => isIos() || matchMedia('(pointer: coarse)').matches;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
 async function currentSubscription() {
@@ -46,7 +55,7 @@ async function currentSubscription() {
 async function devicePushState() {
   return pushState({
     supported: pushSupported(),
-    isIos: /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+    isIos: isIos(),
     installed: isInstalled(),
     permission: 'Notification' in window ? Notification.permission : 'default',
     subscribed: Boolean(await currentSubscription())
@@ -202,18 +211,58 @@ async function openInbox() {
 
 /* ---- Installing ---- */
 
-let installPrompt = null;
+let installPrompt = null; // Android and desktop browsers hand us this when they're ready
+
+const INSTALL_ASKS = 3;
+const INSTALL_WAIT = 14 * 24 * 60 * 60 * 1000;
+
+function shouldAskToInstall({ phone, installed, asked, now }) {
+  if (!phone || installed) return false;
+  const { times = 0, at = 0 } = asked || {};
+  return times < INSTALL_ASKS && now - at > INSTALL_WAIT;
+}
+
+/* One button where the browser allows it; otherwise what to tap. */
+function installSteps({ ios, canPrompt }) {
+  if (canPrompt) return '<button type="button" class="g-btn" onclick="installVesper()">Install</button>';
+  const steps = ios
+    ? [['share', 'Tap <strong>Share</strong>. In some versions it\'s under the three dots.'], ['plus', 'Choose <strong>Add to Home Screen</strong>']]
+    : [['more', 'Open your browser\'s menu'], ['plus', 'Choose <strong>Install app</strong> or <strong>Add to Home screen</strong>']];
+  return `<ol class="install-steps">${steps.map(([name, words]) => `<li>${rowIcon(name)}<span>${words}</span></li>`).join('')}</ol>`;
+}
+
+function openInstall() {
+  openPane('Put Vesper on your phone', `
+    <div id="installPane">
+      <img src="/images/icon-192.png" alt="">
+      <p>Opens like any other app, and can tell you the day a film is out.</p>
+      ${installSteps({ ios: isIos(), canPrompt: Boolean(installPrompt) })}
+    </div>`);
+}
+
+/* A few times at most, and never on top of something else. */
+function askToInstall() {
+  let asked = null;
+  try { asked = JSON.parse(localStorage.getItem('vesper_install_asked')); } catch (e) { /* ask as if new */ }
+  if (!shouldAskToInstall({ phone: isPhone(), installed: isInstalled(), asked, now: Date.now() })) return;
+  if ([...document.querySelectorAll('.modal-overlay')].some(pane => pane.style.display !== 'none') || document.querySelector('dialog[open]')) return;
+  localStorage.setItem('vesper_install_asked', JSON.stringify({ times: ((asked && asked.times) || 0) + 1, at: Date.now() }));
+  openInstall();
+}
 
 function showInstallRow() {
   const row = document.getElementById('installRow');
-  if (row) row.hidden = !installPrompt;
+  if (row) row.hidden = isInstalled() || !(installPrompt || isPhone());
 }
 
 async function installVesper() {
   if (!installPrompt) return;
-  installPrompt.prompt();
-  await installPrompt.userChoice;
+  const prompt = installPrompt;
   installPrompt = null; // a prompt can only be used once
+  prompt.prompt();
+  const { outcome } = await prompt.userChoice;
+  if (outcome === 'accepted') closePane();
+  else openInstall();
   showInstallRow();
 }
 
@@ -222,6 +271,12 @@ if (typeof window !== 'undefined') {
     e.preventDefault();
     installPrompt = e;
     showInstallRow();
+    if (document.getElementById('installPane')) openInstall(); // it can now be one tap
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    showInstallRow();
+    if (document.getElementById('installPane')) closePane();
   });
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(e => console.warn('Offline mode unavailable:', e));
@@ -234,5 +289,5 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { pushState, pushRow, timeAgo, placeFromUrl };
+  module.exports = { pushState, pushRow, timeAgo, placeFromUrl, shouldAskToInstall, installSteps };
 }

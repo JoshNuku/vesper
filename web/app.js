@@ -4,7 +4,7 @@ let currentUser = null;
 let activeTab = 'home';
 let upcomingTitles = [];
 let lastFeed = null; // { entries, hasFriends } as last shown
-let linkedPlace = placeFromUrl('/' + location.search);
+let linkedPlace = placeFromUrl(location.pathname + location.search);
 let isOffline = false;
 let listState = 'loading'; // then 'ready' or 'failed'
 let activityReady = false;
@@ -95,19 +95,27 @@ async function startSession() {
   }
   updateAuthUI(true);
   const alreadyOpen = Boolean(loading);
+  const cameByLink = Boolean(linkedPlace);
   loading = loading || loadWatchlist(); // the feed doesn't need to wait for this
   if (linkedPlace) {
     await loading; // a title page shows whether it's saved and any reminder
     enterAppDirectly('home');
-    openPlace(linkedPlace);
-    linkedPlace = null;
-    history.replaceState(history.state, '', location.pathname);
+    const place = linkedPlace;
+    forgetLink();
+    openPlace(place);
   } else if (!alreadyOpen && !detailsOpen() && !profileOpen()) { // they may have opened a title while this loaded
     enterAppDirectly(activeTab);
   }
   if (!currentUser.onboarded) openWelcome();
+  else if (!cameByLink) setTimeout(askToInstall, 4000);
   loadInbox().catch(e => console.warn('Could not load notifications:', e));
   keepSubscription().catch(e => console.warn('Could not refresh notifications:', e));
+}
+
+/* The address has done its job, so a reload shouldn't open it again. */
+function forgetLink() {
+  linkedPlace = null;
+  history.replaceState(history.state, '', '/');
 }
 
 /* The app's own frame straight away, with placeholders until the server answers. */
@@ -122,7 +130,7 @@ function restoreLastCopy() {
   try {
     const copy = JSON.parse(localStorage.getItem('vesper_offline'));
     if (!copy) return;
-    ({ watchlist = [], upcomingTitles = [], lastFeed = null } = copy);
+    ({ watchlist = [], upcomingTitles = [], lastFeed = null, watchedTitles = [] } = copy);
   } catch (e) {
     console.warn('No copy from last time:', e);
     return;
@@ -143,7 +151,7 @@ function openOffline() {
 }
 
 function keepOfflineCopy() {
-  if (!isOffline && currentUser) localStorage.setItem('vesper_offline', JSON.stringify({ watchlist, upcomingTitles, lastFeed }));
+  if (!isOffline && currentUser) localStorage.setItem('vesper_offline', JSON.stringify({ watchlist, upcomingTitles, lastFeed, watchedTitles }));
 }
 
 window.addEventListener('online', () => { if (isOffline) startSession(); });
@@ -155,6 +163,8 @@ document.addEventListener('visibilitychange', () => {
 function openPlace(place) {
   const target = typeof place === 'string' ? placeFromUrl(place) : place;
   if (!target) return switchTab('home');
+  if (target.invite) return useInvite(target.invite);
+  if (target.person) return openProfile(target.person);
   return target.title ? openDetailsPage(target.title.id, target.title.type) : switchTab(target.tab);
 }
 
@@ -164,12 +174,20 @@ function endSession() {
   upcomingTitles = [];
   lastFeed = null;
   userReminders = [];
+  watchedTitles = [];
+  keepWatching = [];
+  episodesSeen = [];
+  togetherFriends = [];
+  userConnections = [];
+  friendRequests = { incoming: [], sent: [] };
+  picks = { friend: null, items: [], at: 0 };
+  inviteCode = null;
   userActivityData = { ratings: [], comments: [] };
   inbox = { items: [], unread: 0 };
   listState = 'loading';
   activityReady = false;
   // Nothing of theirs may be left for the next person to sign in here
-  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'userSearchResults', 'profileContent', 'detailsPageContent']
+  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'requestsList', 'keepWatchingList', 'paneBody', 'userSearchResults', 'profileContent', 'detailsPageContent']
     .forEach(id => { document.getElementById(id).innerHTML = ''; });
   currentDetailsContext = null;
   shownProfile = null;
@@ -206,13 +224,14 @@ function avatarChoices(group, chosen) {
     <label><input type="radio" name="${group}" value="${name}" aria-label="${name}"${name === chosen ? ' checked' : ''}><img src="/images/avatars/${name}.svg" alt=""></label>`).join('');
 }
 
-/* One pane does four jobs. Each lists its title, button, the link under it,
+/* One pane does five jobs. Each lists its title, button, the link under it,
    where that link goes, and the fields it needs besides the password. */
 const AUTH_MODES = {
   signup: ['Create your account', 'Create account', 'I already have an account', 'signin', ['authAvatarGroup', 'authNameField', 'authHint', 'authTerms'], '/api/signup'],
   signin: ['Welcome back', 'Sign in', 'Create an account instead', 'signup', ['authNameField', 'authForgot'], '/api/login'],
   recover: ['Forgot your password?', 'Set new password', 'Back to sign in', 'signin', ['authNameField', 'authCodeField', 'authHint'], '/api/recover'],
-  code: ['New recovery code', 'Show my new code', '', '', ['authCodeNote'], '/api/recovery-code']
+  code: ['New recovery code', 'Show my new code', '', '', ['authCodeNote'], '/api/recovery-code'],
+  leave: ['Delete my account', 'Delete my account', '', '', ['authCodeNote'], '/api/account/delete']
 };
 let authMode = 'signup';
 
@@ -220,7 +239,8 @@ function openAuth(mode = 'signup') {
   authMode = mode;
   const [title, submit, link, , fields] = AUTH_MODES[mode];
   const text = { authTitle: title, authSubmit: submit, authSwitch: link, authError: '',
-    authPasswordLabel: { recover: 'New password', code: 'Your password' }[mode] || 'Password' };
+    authPasswordLabel: { recover: 'New password', code: 'Your password', leave: 'Your password' }[mode] || 'Password',
+    authCodeNote: mode === 'leave' ? "Your posts, lists and friends go for good, and so do replies to your posts. This can't be undone." : 'Your old code will stop working.' };
   Object.entries(text).forEach(([id, words]) => { document.getElementById(id).textContent = words; });
   ['authAvatarGroup', 'authNameField', 'authCodeField', 'authHint', 'authTerms', 'authForgot', 'authCodeNote'].forEach(id => {
     const part = document.getElementById(id);
@@ -256,17 +276,26 @@ async function submitAuth(event) {
   if (authMode === 'signup') {
     details.avatar = document.querySelector('[name=newAvatar]:checked').value;
     details.country = watchCountry();
+    if (linkedPlace && linkedPlace.invite) details.invite = linkedPlace.invite;
   }
   error.textContent = '';
   setBusy(button, true);
   try {
-    const send = authMode === 'code' ? apiFetch : fetch;
+    const send = ['code', 'leave'].includes(authMode) ? apiFetch : fetch;
     const res = await send(AUTH_MODES[authMode][5], {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details)
     });
     const reply = await res.json();
     if (!res.ok) throw new Error(reply.error);
     closeAuth();
+    if (authMode === 'leave') {
+      const device = await currentSubscription().catch(() => null);
+      if (device) await device.unsubscribe().catch(() => {});
+      endSession();
+      showNotice('Your account is deleted');
+      return;
+    }
+    if (details.invite) forgetLink(); // the server has made them friends
     if (reply.token) {
       localStorage.setItem('vesper_token', reply.token);
       rememberUser(reply.user);
@@ -339,6 +368,7 @@ function openWelcome() {
 async function closeWelcome() {
   document.getElementById('welcomeModal').style.display = 'none';
   await saveSettings({ onboarded: true, is_public: document.getElementById('welcomePublicToggle').checked });
+  setTimeout(askToInstall, 1200);
 }
 
 function openSettings() {
@@ -486,6 +516,7 @@ function showLandingPage() {
   const mainApp = document.getElementById('mainAppView');
   if (landing) landing.style.display = 'block';
   if (mainApp) mainApp.style.display = 'none';
+  showInviter();
   if (!openingLoaded) showSamplePosts();
   loadOpening();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -639,7 +670,7 @@ async function loadUserActivity() {
 
 function filterWatchlistView(viewType) {
   currentWatchlistView = viewType;
-  ['all', 'movie', 'tv', 'activity'].forEach(type => {
+  ['all', 'movie', 'tv', 'watched', 'activity'].forEach(type => {
     document.getElementById(`pill-watch-${type}`).classList.toggle('active', type === viewType);
   });
   showWatchlistView();
@@ -647,7 +678,8 @@ function filterWatchlistView(viewType) {
 
 function showWatchlistView() {
   const isActivity = currentWatchlistView === 'activity';
-  document.getElementById('watchlistSectionTitle').textContent = isActivity ? 'My activity' : 'My watchlist';
+  document.getElementById('watchlistSectionTitle').textContent = isActivity ? 'My activity' : currentWatchlistView === 'watched' ? 'Watched' : 'My watchlist';
+  drawKeepWatching();
   if (isActivity) document.getElementById('count').hidden = true;
   if (isActivity) renderActivity();
   else renderWatchlist();
@@ -659,7 +691,9 @@ async function loadWatchlist() {
     showWatchlistView();
   }
   const asked = { edits: listEdits, token: signInToken() };
-  const rest = Promise.all([loadUpcoming(), loadUserActivity(), loadUserReminders()]);
+  const rest = Promise.all([loadUpcoming(), loadUserActivity(), loadUserReminders(),
+    loadWatched().catch(e => console.warn('Could not load watched titles:', e)),
+    loadKeepWatching().catch(e => console.warn('Could not load episodes:', e))]);
   try {
     const res = await apiFetch('/api/watchlist');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -731,6 +765,8 @@ function renderWatchlist() {
     filtered = watchlist.filter(i => (i.type || i.media_type) === 'movie');
   } else if (currentWatchlistView === 'tv') {
     filtered = watchlist.filter(i => (i.type || i.media_type) === 'tv');
+  } else if (currentWatchlistView === 'watched') {
+    filtered = watchedTitles;
   }
 
   const countBadge = document.getElementById('count');
@@ -740,7 +776,7 @@ function renderWatchlist() {
     container.innerHTML = `
       <div class="empty-state">
         <svg width="48" height="48" viewBox="0 0 24 24"><path d="M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
-        <p>${currentWatchlistView === 'all' ? 'Nothing saved yet. Find something to watch and tap the bookmark on its poster.' : 'Nothing saved here yet.'}</p>
+        <p>${currentWatchlistView === 'all' ? 'Nothing saved yet. Find something to watch and tap the bookmark on its poster.' : currentWatchlistView === 'watched' ? 'Nothing yet. Open a film or show you\'ve seen and tap Watched.' : 'Nothing saved here yet.'}</p>
         <button type="button" class="g-btn" onclick="switchTab('search')"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Find titles</button>
       </div>
     `;
@@ -1089,6 +1125,9 @@ function renderDetailsPage(details, id, mediaType) {
   const poster = tmdbImage(details.poster_path, 'w500');
   const today = new Date().toLocaleDateString('en-CA');
   const next = nextRelease(details, watchCountry(), today);
+  const released = details.release_date || details.first_air_date || '';
+  const isOut = Boolean(released) && released <= today;
+  const brief = { tmdb_id: Number(id), type: mediaType, title, poster_path: details.poster_path || '', vote_average: details.vote_average, release_year: released.slice(0, 4) };
   const reminder = (userReminders || []).find(r => parseInt(r.tmdb_id) === parseInt(id));
 
   document.getElementById('detailsPageContent').innerHTML = `
@@ -1103,10 +1142,14 @@ function renderDetailsPage(details, id, mediaType) {
     <div class="title-actions">
       <button type="button" class="title-post" ${actionAttrs('openComposer', { id: Number(id), type: mediaType, title, poster_path: details.poster_path || '' })}>${rowIcon('pen')}Write a post</button>
       <button type="button" class="title-action" id="detailsSaveBtn" data-save-id="${Number(id)}" data-save-text="1"></button>
+      ${isOut ? `<button type="button" class="title-action" data-watched-id="${Number(id)}" data-watched-type="${mediaType}" aria-pressed="${isWatched(id, mediaType)}" ${actionAttrs('toggleWatched', brief, stillRunning(details, mediaType))}>${rowIcon('check')}Watched</button>` : ''}
       ${reminder ? '' : `<button type="button" class="title-action" ${actionAttrs('openReminderModal', id, title, mediaType, details.poster_path || '')}>${rowIcon('clock')}Remind me</button>`}
+      <button type="button" class="title-action" ${actionAttrs('shareTitle')}>${rowIcon('share')}Share</button>
     </div>
     ${reminder ? reminderLine(reminder, id, title, mediaType, details.poster_path || '') : ''}
     ${details.overview ? `<p class="title-overview">${escapeHtml(details.overview)}</p>` : ''}
+    <div id="togetherBox"></div>
+    ${episodesSection(details, mediaType)}
     <details id="watchSection" class="more-details watch-section"></details>
     ${moreDetails(details, mediaType)}
     <section aria-labelledby="titlePostsHeading">
@@ -1123,6 +1166,10 @@ function renderDetailsPage(details, id, mediaType) {
   updateSaveButtons();
   renderWatchSection(details);
   loadTitlePosts();
+  episodesSeen = [];
+  watchSeasons();
+  if (mediaType === 'tv') loadEpisodes(id).catch(e => console.warn('Could not load episodes:', e));
+  loadTogether(brief).catch(e => console.warn('Could not load friends:', e));
 }
 
 function reminderLine(reminder, id, title, mediaType, posterPath) {
@@ -1144,8 +1191,7 @@ function moreDetails(details, mediaType) {
     ['Genres', names(details.genres)],
     ['Created by', names(details.created_by)],
     ['Status', details.status],
-    ...(mediaType === 'movie' ? released.dates.map(d => [`${d.label} (${released.country})`, longDate(d.date)]) : []),
-    ...(details.seasons || []).map(season => [season.name, `${season.episode_count || 0} episodes${season.air_date ? `, ${longDate(season.air_date)}` : ''}`])
+    ...(mediaType === 'movie' ? released.dates.map(d => [`${d.label} (${released.country})`, longDate(d.date)]) : [])
   ].filter(([, value]) => value);
   const cast = ((details.credits && details.credits.cast) || []).slice(0, 10);
   if (!facts.length && !cast.length) return '';
@@ -1219,9 +1265,11 @@ let draft = { title: null, score: 0 };
 let titleSearchTimer = null;
 
 /* title: { id, type, title, poster_path }, or nothing to let them pick one */
-function openComposer(title = null) {
+function openComposer(title = null, heading = 'New post') {
   if (!requireAuth('Please sign in to post.')) return;
+  document.getElementById('postModalTitle').textContent = heading;
   document.getElementById('postText').value = '';
+  document.getElementById('postSpoiler').checked = false;
   document.getElementById('postSearch').value = '';
   document.getElementById('postModal').style.display = 'flex';
   setDraftScore(0);
@@ -1302,7 +1350,7 @@ async function submitPost() {
   const button = document.getElementById('postSubmit');
   setBusy(button, true);
   try {
-    const about = { tmdb_id: title.id, media_type: title.type };
+    const about = { tmdb_id: title.id, media_type: title.type, spoiler: document.getElementById('postSpoiler').checked };
     if (score) await postJson('/api/ratings', { ...about, score, review: text });
     else await postJson('/api/comments', { ...about, content: text, media_title: title.title });
     closeComposer();
@@ -1336,23 +1384,24 @@ function postCard(entry, { onTitlePage = false } = {}) {
   const person = personAction(user.uid);
   const mine = currentUser && user.uid === currentUser.uid;
   const [first] = titles;
-  const saved = kind === 'saved';
+  const saved = kind === 'saved' || kind === 'watched'; // something they did, not something they wrote
 
   const actions = [
     saved ? '' : `<button type="button" data-like="${kind}-${Number(id)}" aria-pressed="${Boolean(entry.liked)}" aria-label="Like" ${actionAttrs('toggleLike', kind, id)}>${icon('like')}<span>${Number(entry.likes) || ''}</span></button>`,
     kind === 'commented' ? `<button type="button" aria-expanded="false" aria-label="Reply" ${actionAttrs('toggleThread', id, first.tmdb_id, first.type)}>${icon('reply')}<span>${Number(entry.replies) || ''}</span></button>` : '',
     onTitlePage || titles.length > 1 ? '' : `<button type="button" data-save-id="${Number(first.tmdb_id)}" aria-label="Save ${escapeHtml(first.title)}" ${actionAttrs('toggleSaved', first, saved ? user.uid : null)}>${icon('save')}</button>`,
-    mine && !saved ? `<button type="button" aria-label="Delete post" ${actionAttrs(kind === 'rated' ? 'deleteUserRating' : 'deleteUserComment', id)}>${icon('remove')}</button>` : ''
+    mine && !saved ? `<button type="button" aria-label="Delete post" ${actionAttrs(kind === 'rated' ? 'deleteUserRating' : 'deleteUserComment', id)}>${icon('remove')}</button>` : '',
+    currentUser && !mine && !saved && !user.bot ? `<button type="button" aria-label="More about this post" ${actionAttrs('openMenu', { uid: user.uid, name, kind, id })}>${rowIcon('more')}</button>` : ''
   ].join('');
 
   return `
     <article class="post">
       <button type="button" class="post-avatar" ${person} aria-label="${user.bot ? 'About the Vesper bot' : `${escapeHtml(name)}'s profile`}"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
       <div class="post-main">
-        <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${user.bot ? '<span class="bot-label">Bot</span>' : ''}${saved ? `<span>saved ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
+        <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${user.bot ? '<span class="bot-label">Bot</span>' : ''}${saved ? `<span>${kind} ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
         ${entry.score ? `<p class="post-stars" role="img" aria-label="${escapeHtml(entry.score)} out of 5 stars">${renderStarRating(entry.score)}</p>` : ''}
-        ${entry.text ? `<p class="post-text">${escapeHtml(entry.text)}</p>` : ''}
-        ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, personAction(user.uid, 'films')) : postTitle(first)}
+        ${!entry.text ? '' : entry.spoiler && !mine && !isWatched(first.tmdb_id, first.type) ? spoilerCover(entry.text, first) : `<p class="post-text">${escapeHtml(entry.text)}</p>`}
+        ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, personAction(user.uid, kind === 'watched' ? 'watched' : 'films')) : postTitle(first)}
         ${actions ? `<div class="post-actions">${actions}</div>` : ''}
         <div class="post-thread" hidden></div>
       </div>
@@ -1456,7 +1505,8 @@ function replyCard(reply) {
     <div class="reply">
       <img src="${safeImageUrl(reply.user_photo, defaultAvatar(reply.user_id))}" alt="" referrerpolicy="no-referrer">
       <p><strong>${escapeHtml(reply.user_name)}</strong> <time>${timeAgo(reply.created_at)}</time><span>${escapeHtml(reply.content)}</span></p>
-      ${mine ? `<button type="button" class="icon-btn" aria-label="Delete reply" ${actionAttrs('deleteUserComment', reply.id)}>${icon('remove')}</button>` : ''}
+      ${mine ? `<button type="button" class="icon-btn" aria-label="Delete reply" ${actionAttrs('deleteUserComment', reply.id)}>${icon('remove')}</button>`
+        : currentUser && reply.user_id !== 'vesper' ? `<button type="button" class="icon-btn" aria-label="More about this reply" ${actionAttrs('openMenu', { uid: reply.user_id, name: reply.user_name, kind: 'commented', id: reply.id })}>${rowIcon('more')}</button>` : ''}
     </div>`;
 }
 
@@ -1571,7 +1621,7 @@ function setReminderPreset(preset) {
 }
 
 function titleLink(id, mediaType) {
-  return `${location.origin}/?title=${mediaType}-${id}`;
+  return `${location.origin}/t/${mediaType}-${id}`;
 }
 
 function openGoogleCalendarReminderDirect(title, tmdbId, remindAt, note) {
@@ -1694,6 +1744,7 @@ function renderStarRating(score) {
 }
 
 async function deletePost(path, body) {
+  closePane();
   if (!(await askToConfirm('Delete this post?', 'Delete post'))) return;
   try {
     await postJson(path, body);
@@ -1715,6 +1766,7 @@ let userConnections = [];
 async function loadSocialData() {
   showLoading(document.getElementById('friendsList'), 'person', 2, '.person-row');
   showLoading(document.getElementById('userSearchResults'), 'person', 4, '.person-row');
+  loadInvite().catch(() => {});
   await loadFriendsList();
   await searchPublicUsers();
 }
@@ -1722,14 +1774,17 @@ async function loadSocialData() {
 /* Tap the person to see their profile; the icon adds or removes them. */
 function personRow(user, isFriend) {
   const name = escapeHtml(user.display_name);
-  const label = isFriend ? `Remove ${name}` : `Add ${name}`;
+  const asked = friendRequests.sent.includes(user.uid);
+  const [label, look, action] = isFriend ? [`Remove ${name}`, 'person-remove', actionAttrs('disconnectUser', user.uid, user.display_name)]
+    : asked ? [`Cancel your request to ${name}`, 'clock', actionAttrs('dropRequest', user.uid)]
+      : [`Add ${name}`, 'person-add', actionAttrs('connectUser', user.uid)];
   return `
     <div class="person-row">
       <button type="button" class="person-open" ${actionAttrs('openProfile', user.uid)}>
         <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
-        <span>${name}</span>
+        <span>${name}${asked ? '<small>Request sent</small>' : ''}</span>
       </button>
-      <button type="button" class="icon-btn" aria-label="${label}" title="${label}" ${isFriend ? actionAttrs('disconnectUser', user.uid, user.display_name) : actionAttrs('connectUser', user.uid)}>${rowIcon(isFriend ? 'person-remove' : 'person-add')}</button>
+      <button type="button" class="icon-btn" aria-label="${label}" title="${label}" ${action}>${rowIcon(look)}</button>
     </div>`;
 }
 
@@ -1748,8 +1803,8 @@ async function searchPublicUsers() {
     const users = await res.json();
     if (resultsDiv.dataset.query !== query) return;
 
-    // Filter out users who are already connected friends so they only appear once under Connected Friends
-    const availableUsers = users.filter(u => !userConnections.some(c => c.uid === u.uid));
+    // Friends and people who have asked are already listed above
+    const availableUsers = users.filter(u => ![...userConnections, ...friendRequests.incoming].some(c => c.uid === u.uid));
 
     if (availableUsers.length === 0) {
       resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Nobody else found.</p>`;
@@ -1768,14 +1823,16 @@ async function loadFriendsList() {
   const listDiv = document.getElementById('friendsList');
   const badge = document.getElementById('friendsCountBadge');
   try {
-    const res = await apiFetch('/api/connections');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const [res, asking] = await Promise.all([apiFetch('/api/connections'), apiFetch('/api/requests')]);
+    if (!res.ok || !asking.ok) throw new Error(`HTTP ${res.status}`);
     userConnections = await res.json();
+    friendRequests = await asking.json();
+    drawRequests();
 
     if (badge) badge.innerText = userConnections.length;
 
     if (userConnections.length === 0) {
-      listDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">No friends yet. Find someone below and add them.</p>`;
+      listDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">No friends yet. Send your link to someone, or find them below.</p>`;
       return;
     }
 
@@ -1786,38 +1843,10 @@ async function loadFriendsList() {
   }
 }
 
-async function connectUser(receiverUid) {
-  if (!requireAuth("Please sign in to connect with users.")) return;
+const connectUser = (uid) => changeFriend(uid, 'request');
 
-  try {
-    const res = await apiFetch('/api/connections', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ receiver_id: receiverUid, action: 'request' })
-    });
-    if (res.ok) {
-      await Promise.all([loadSocialData(), redrawProfile()]);
-    }
-  } catch (e) {
-    showError('Failed to connect: ' + e.message);
-  }
-}
-
-async function disconnectUser(targetUid, name) {
-  if (!requireAuth("Please sign in to manage connections.")) return;
-  if (!(await askToConfirm(`Remove ${name} from your friends?`, 'Remove'))) return;
-  try {
-    const res = await apiFetch('/api/connections', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ receiver_id: targetUid, action: 'remove' })
-    });
-    if (res.ok) {
-      await Promise.all([loadSocialData(), redrawProfile()]);
-    }
-  } catch (e) {
-    showError('Failed to disconnect: ' + e.message);
-  }
+async function disconnectUser(uid, name) {
+  if (await askToConfirm(`Remove ${name} from your friends?`, 'Remove')) await changeFriend(uid, 'remove');
 }
 
 /* A person's own page: what they posted, liked and saved. */
@@ -1855,28 +1884,32 @@ async function openProfile(uid = currentUser && currentUser.uid, tab = 'posts') 
 function drawProfile(profile, tab) {
   const { user } = profile;
   const name = user.display_name || 'Someone';
-  const button = profile.is_me
-    ? `<button type="button" class="g-btn g-btn-secondary" onclick="openSettings()">Settings</button>`
-    : profile.is_friend
-      ? `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('disconnectUser', user.uid, name)}>Friends</button>`
-      : profile.private ? '' : `<button type="button" class="g-btn" ${actionAttrs('connectUser', user.uid)}>${rowIcon('person-add')}Add friend</button>`;
+  const button = profile.is_me ? '<button type="button" class="g-btn g-btn-secondary" onclick="openSettings()">Settings</button>'
+    : profile.blocked ? `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('unblockPerson', user.uid, name)}>Unblock</button>`
+      : { friends: `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('disconnectUser', user.uid, name)}>Friends</button>`,
+        sent: `<button type="button" class="g-btn g-btn-secondary" title="Cancel request" ${actionAttrs('dropRequest', user.uid)}>Request sent</button>`,
+        received: `<button type="button" class="g-btn" ${actionAttrs('acceptFriend', user.uid)}>Accept request</button>`
+      }[profile.state] || (profile.private ? '' : `<button type="button" class="g-btn" ${actionAttrs('connectUser', user.uid)}>${rowIcon('person-add')}Add friend</button>`);
+  const more = profile.is_me || profile.blocked || user.uid === 'vesper' ? ''
+    : `<button type="button" class="icon-btn" aria-label="More about ${escapeHtml(name)}" title="More" ${actionAttrs('openMenu', { uid: user.uid, name })}>${rowIcon('more')}</button>`;
   const joined = profile.joined ? new Date(`${profile.joined}T12:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '';
   const box = document.getElementById('profileContent');
   box.innerHTML = `
     <div class="profile-head">
       <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
-      ${button}
+      <div>${more}${button}</div>
     </div>
     <h2 class="profile-name">${escapeHtml(name)}</h2>
-    ${profile.private
+    ${profile.blocked ? `<p class="quiet">You blocked ${escapeHtml(name)}. You can't see each other.</p>` : profile.private
       ? `<p class="quiet">Only friends can see what ${escapeHtml(name)} posts and saves.</p>`
       : `<p class="profile-facts"><span><strong>${Number(profile.friends)}</strong> ${profile.friends === 1 ? 'friend' : 'friends'}</span><span>Joined ${escapeHtml(joined)}</span></p>
+        ${profile.is_friend ? `<button type="button" class="link-btn profile-pick" ${actionAttrs('openPick', user.uid)}>${rowIcon('dice')}Pick something for us</button>` : ''}
         <div class="profile-tabs" role="tablist">
-          ${['posts', 'likes', 'films'].map(key => `<button type="button" role="tab" id="profileTab-${key}" aria-controls="profileList" ${actionAttrs('showProfileTab', key)}>${{ posts: 'Posts', likes: 'Likes', films: 'Watchlist' }[key]}</button>`).join('')}
+          ${['posts', 'likes', 'films', 'watched'].map(key => `<button type="button" role="tab" id="profileTab-${key}" aria-controls="profileList" ${actionAttrs('showProfileTab', key)}>${{ posts: 'Posts', likes: 'Likes', films: 'Watchlist', watched: 'Watched' }[key]}</button>`).join('')}
         </div>
         <div id="profileList" role="tabpanel"></div>`}`;
   profileData = profile;
-  if (!profile.private) showProfileTab(tab);
+  if (!profile.private && !profile.blocked) showProfileTab(tab);
 }
 
 let profileData = null;
@@ -1890,17 +1923,19 @@ function showProfileTab(tab) {
   });
   const list = document.getElementById('profileList');
   list.setAttribute('aria-labelledby', `profileTab-${tab}`);
-  list.className = tab === 'films' ? 'media-grid' : '';
+  const posters = tab === 'films' || tab === 'watched';
+  list.className = posters ? 'media-grid' : '';
   const items = profileData[tab];
   if (!items.length) {
     const none = {
       posts: mine ? "You haven't posted yet." : 'No posts yet.',
       likes: mine ? 'Posts you like will show here.' : 'No likes yet.',
-      films: mine ? 'Films and shows you save will show here.' : 'Nothing saved yet.'
+      films: mine ? 'Films and shows you save will show here.' : 'Nothing saved yet.',
+      watched: mine ? 'Films and shows you mark as watched will show here.' : 'Nothing watched yet.'
     };
     list.className = '';
     list.innerHTML = `<p class="quiet profile-none">${none[tab]}</p>`;
-  } else if (tab === 'films') {
+  } else if (posters) {
     list.replaceChildren(...items.map(item => createMediaCard(item, mine ? {} : { friendUid: user.uid })));
   } else {
     list.innerHTML = items.map(entry => postCard(entry)).join('');
@@ -1987,6 +2022,8 @@ async function loadSuggestions() {
 const ACTIONS = {
   openPlace, openDetailsPage, goBack, openProfile, showProfileTab, connectUser, disconnectUser,
   pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
+  toggleWatched, showSpoiler, tickSeason, setEpisodes, acceptFriend, dropRequest, openMenu, chooseReport, sendReport, blockPerson, unblockPerson,
+  shareTitle, openTogether, planTogether, openPick, nextPick, openPicked, askPicked,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect, aboutBot
 };
 

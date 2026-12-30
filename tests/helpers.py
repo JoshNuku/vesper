@@ -25,6 +25,10 @@ class DbTestCase(unittest.TestCase):
         self.addCleanup(output.__exit__, None, None, None)
         db.init_db()
 
+    def befriend(self, a, b):
+        db.manage_connection(a, b, "request")
+        db.manage_connection(b, a, "accept")
+
     def add_user(self, uid, name=None, public=True):
         db.create_user(uid, uid, "no-password", "")
         # Accounts from before usernames still have a real name and an email

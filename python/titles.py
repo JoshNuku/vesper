@@ -49,6 +49,29 @@ def _episode_dates(details):
     return [(episode["air_date"], f"Season {episode.get('season_number')}, episode {episode.get('episode_number')}")]
 
 
+def aired(details):
+    """Every (season, episode) shown so far, in order, without the specials."""
+    last = details.get("last_episode_to_air") or {}
+    end = (last.get("season_number") or 0, last.get("episode_number") or 0)
+    found = [(s["season_number"], n) for s in details.get("seasons") or [] if s.get("season_number")
+             for n in range(1, (s.get("episode_count") or 0) + 1)]
+    return [e for e in sorted(found) if e <= end]
+
+
+def _left(details, done):
+    """What has been shown since the furthest episode they've seen."""
+    seen = max((tuple(e) for e in done if e[0]), default=(0, 0))
+    return [e for e in aired(details) if e > seen]
+
+
+def next_episode(details, done):
+    return next(iter(_left(details, done)), None)
+
+
+def episodes_behind(details, done):
+    return len(_left(details, done))
+
+
 def _release_info(item, get):
     """What TMDB says: (date, label) pairs for a show, every country's dates for a film."""
     kind = "tv" if item.get("type") == "tv" else "movie"
@@ -72,7 +95,7 @@ def _release_dates(item, get, country):
     return [(date.fromisoformat(day), label) for day, label in dates]
 
 
-def _try_each(work, items):
+def try_each(work, items):
     """Run work(item) for every item at once. A failure gives None for that item only."""
     def attempt(item):
         try:
@@ -90,7 +113,7 @@ def upcoming(items, get, today, country=None):
     """Each title's next release within the window, soonest first."""
     first, last = today, today + timedelta(days=UPCOMING_DAYS)
     found = []
-    for item, dates in zip(items, _try_each(lambda i: _release_dates(i, get, country), items)):
+    for item, dates in zip(items, try_each(lambda i: _release_dates(i, get, country), items)):
         due = [(day, label) for day, label in dates or [] if first <= day <= last]
         if due:
             day, label = min(due)
@@ -110,7 +133,7 @@ def recommend(items, scores, get):
     def kind(item):
         return "tv" if item.get("type") == "tv" else "movie"
 
-    answers = _try_each(lambda s: get(f"{kind(s)}/{s['tmdb_id']}/recommendations"), seeds)
+    answers = try_each(lambda s: get(f"{kind(s)}/{s['tmdb_id']}/recommendations"), seeds)
     if all(answer is None for answer in answers):
         raise Unavailable()
 

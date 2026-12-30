@@ -1,9 +1,11 @@
 import functools
 import gzip
 import hashlib
+import html
 import http.server
 import json
 import os
+import random
 import re
 import secrets
 import threading
@@ -31,6 +33,7 @@ import bot  # noqa: E402
 import feed  # noqa: E402
 import push  # noqa: E402
 import titles  # noqa: E402
+import watching  # noqa: E402
 import auth  # noqa: E402
 from auth import AuthError, verify_token  # noqa: E402
 from db import (  # noqa: E402
@@ -42,10 +45,14 @@ from db import (  # noqa: E402
     add_custom_reminder, update_custom_reminder, get_user_reminders, get_due_reminders,
     mark_reminder_sent, delete_custom_reminder, claim_alert, release_alert,
     save_subscription, delete_subscription, get_notifications, mark_notifications_read, get_events, get_post, set_like,
+    get_requests, connection_state, is_blocked, has_blocked, set_block, get_blocked, befriend, get_invite_code, get_inviter, add_report, delete_account,
 )
 
 PORT = int(os.getenv("PORT", 8000))
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
+# The username of whoever reads reports and may delete anyone's post
+ADMIN = os.getenv("ADMIN_USERNAME", "").strip()
+REASONS = ('spam', 'abuse', 'spoiler', 'other')
 MAX_BODY_BYTES = 1_000_000
 PAGES = ('/about', '/terms', '/privacy')
 AVATARS = ('popcorn', 'ghost', 'robot', 'alien', 'cat', 'vampire', 'astronaut', 'cyclops', 'mummy', 'ninja', 'pumpkin', 'skull')
@@ -66,6 +73,7 @@ tmdb_session = requests.Session()
 tmdb_session.mount('https://', requests.adapters.HTTPAdapter(pool_maxsize=16))
 _release_check_lock = threading.Lock()
 guesses = auth.GuessLimit()
+bothers = auth.GuessLimit(tries=60, seconds=3600)  # things that send other people a notification
 
 
 class HttpError(Exception):
@@ -154,6 +162,22 @@ def optional_country(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Z]{2}", value) else None
 
 
+def require_title(value):
+    """A film or show sent by the app, with an id and type we can trust."""
+    if not isinstance(value, dict):
+        raise HttpError(400, "Missing item.")
+    return {**value, 'tmdb_id': require_id(value.get('tmdb_id'), 'tmdb_id'), 'type': require_media_type(value.get('type'))}
+
+
+def admin_uid():
+    return get_login(ADMIN)[0] if ADMIN else None
+
+
+def account(user):
+    """Someone's own account, as the app shows it to them."""
+    return user and {**user, "is_admin": user['uid'] == admin_uid()}
+
+
 def avatar_url(name):
     if not isinstance(name, str) or name not in AVATARS:
         raise HttpError(400, "Choose one of the avatars.")
@@ -204,8 +228,53 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def _accepts_gzip(self):
         return 'gzip' in self.headers.get('Accept-Encoding', '')
 
+    def _shared_page(self):
+        """The app, with a name and picture for the chat it was shared in. None for other addresses."""
+        found = re.fullmatch(r"/t/(movie|tv)-(\d{1,12})|/join/([\w-]{1,32})", urllib.parse.urlparse(self.path).path)
+        if not found:
+            return None
+        title, about, image = "Vesper", "Save it now. Hear when it's out.", None
+        kind, tmdb_id, code = found.groups()
+        try:
+            if code:
+                inviter = get_inviter(code)
+                if inviter:
+                    title = f"{display_name(inviter)} invited you to Vesper"
+            else:
+                item = tmdb_get(f"{kind}/{tmdb_id}")
+                year = (item.get('release_date') or item.get('first_air_date') or '')[:4]
+                title = (item.get('title') or item.get('name') or title) + (f" ({year})" if year else "")
+                about = (item.get('overview') or about)[:200]
+                if item.get('poster_path'):
+                    image = f"https://image.tmdb.org/t/p/w500{item['poster_path']}"
+        except Exception as e:
+            print(f"[PREVIEW] {type(e).__name__}")
+        site = os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')
+        if not image and site:
+            image = f"{site}/images/icon-512.png"
+        tags = {"og:site_name": "Vesper", "og:type": "website", "og:title": title, "og:description": about, "og:image": image}
+        head = "".join(f'<meta property="{name}" content="{html.escape(value)}">\n  ' for name, value in tags.items() if value)
+        with open(os.path.join(WEB_DIR, 'index.html'), encoding='utf-8', newline='') as f:
+            page = f.read()
+        return re.sub(r'<meta property="og:.*?</title>', lambda _: f"{head}<title>{html.escape(title)}</title>", page, count=1, flags=re.S).encode()
+
+    def _send_shared(self, page):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Vary', 'Accept-Encoding')
+        if self._accepts_gzip():
+            page = gzip.compress(page, 5)
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+        return True
+
     def _text_file(self):
         """Send one of the app's text files, zipped, or just say it hasn't changed. False if it isn't one."""
+        shared = self._shared_page()
+        if shared:
+            return self._send_shared(shared)
         path = self.translate_path(self.path)
         if os.path.isdir(path):
             path = os.path.join(path, 'index.html')
@@ -344,7 +413,39 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                            optional_country(body.get('country')))
         if not user:
             raise HttpError(409, "That username is taken.")
+        inviter = get_inviter(body.get('invite')) if isinstance(body.get('invite'), str) else None
+        if inviter:
+            self._join(inviter, user, "Joined with your link. You're friends now")
         return self._signed_in(user['uid'], self._new_code(user['uid']))
+
+    @staticmethod
+    def _join(inviter, user, words):
+        befriend(user['uid'], inviter['uid'])
+        alerts.deliver(inviter['uid'], display_name(user), words, url=f"/?person={user['uid']}", by=user['uid'])
+
+    def invite(self, me, q):
+        return {"code": get_invite_code(me['uid'], lambda: secrets.token_urlsafe(9))}
+
+    def invite_from(self, me, q):
+        inviter = get_inviter(q.get('code'))
+        if not inviter:
+            raise HttpError(404, "That link doesn't work any more.")
+        return {k: inviter[k] for k in ('display_name', 'photo_url')}
+
+    def accept_invite(self, me, body):
+        inviter = get_inviter(str(body.get('code') or ''))
+        if not inviter or is_blocked(me['uid'], inviter['uid']):
+            raise HttpError(404, "That link doesn't work any more.")
+        if inviter['uid'] == me['uid']:
+            raise HttpError(400, "That's your own link.")
+        if not are_connected(me['uid'], inviter['uid']):
+            self._join(inviter, get_user(me['uid']), "Used your link. You're friends now")
+        return {"status": "success", "uid": inviter['uid']}
+
+    def leave(self, me, body):
+        self._check_password(me, body, "leave")
+        delete_account(me['uid'])
+        return {"status": "success"}
 
     def _new_code(self, uid):
         code = auth.new_recovery_code()
@@ -352,7 +453,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return code
 
     def _signed_in(self, uid, code=None):
-        reply = {"token": auth.start_session(uid), "user": get_user(uid)}
+        reply = {"token": auth.start_session(uid), "user": account(get_user(uid))}
         return {**reply, "recovery_code": code} if code else reply
 
     def recover(self, me, body):
@@ -377,14 +478,18 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return self._signed_in(uid, code)
 
     def recovery_code(self, me, body):
-        tries = f"code {me['uid']}"
+        self._check_password(me, body, "code")
+        return {"recovery_code": self._new_code(me['uid'])}
+
+    @staticmethod
+    def _check_password(me, body, why):
+        tries = f"{why} {me['uid']}"
         if not guesses.allow(tries):
             raise HttpError(429, "Too many tries. Wait 15 minutes, then try again.")
         password = body.get('password')
         if not auth.valid_password(password) or not auth.password_matches(password, get_password_hash(me['uid'])):
             raise HttpError(403, "That password isn't right.")
         guesses.clear(tries)
-        return {"recovery_code": self._new_code(me['uid'])}
 
     def log_in(self, me, body):
         username, password = str(body.get('username') or '').strip(), body.get('password')
@@ -411,7 +516,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         guess = optional_country(body.get('country'))
         if guess and not user['country']:
             user = update_user_settings(me['uid'], country=guess) or user
-        return user
+        return account(user)
 
     def profile(self, me, q):
         user = get_user(me['uid'])
@@ -426,7 +531,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                                     mute_bot=bool(body['mute_bot']) if 'mute_bot' in body else None)
         if not user:
             raise HttpError(404, "User not found.")
-        return user
+        return account(user)
 
     # --- Notifications ---
 
@@ -474,7 +579,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def for_you(self, me, q):
         scores = {r['tmdb_id']: r['score'] or titles.UNRATED_SCORE for r in get_ratings(user_id=me['uid'])}
         try:
-            return titles.recommend(load_watchlist(me['uid']), scores, tmdb_get)
+            return titles.recommend(load_watchlist(me['uid']) + watching.load_watched(me['uid']), scores, tmdb_get)
         except titles.Unavailable:
             raise HttpError(502, "The movie database isn't responding. Please try again.")
 
@@ -491,7 +596,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             media_type = 'tv' if item.get('type') == 'tv' else 'movie'
             alerts.deliver(owner_id, display_name(get_user(me['uid'])),
                            f"Saved {item.get('title') or 'a title'} from your watchlist",
-                           url=alerts.title_path(media_type, int(item['tmdb_id'])))
+                           url=alerts.title_path(media_type, int(item['tmdb_id'])), by=me['uid'])
         return {"status": "success"}
 
     def remove_title(self, me, q):
@@ -499,7 +604,159 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             raise HttpError(500, "Could not remove this title.")
         return {"status": "success"}
 
+    # --- Watched, and episodes ---
+
+    def watched(self, me, q):
+        return watching.load_watched(me['uid'])
+
+    def set_watched(self, me, body):
+        item = require_title(body.get('item'))
+        if body.get('on'):
+            was_saved = watching.mark_watched(me['uid'], item, keep=bool(body.get('keep')))
+            if item['type'] == 'tv':
+                self._tick_everything(me['uid'], item['tmdb_id'])
+            return {"status": "success", "was_saved": was_saved}
+        watching.unmark_watched(me['uid'], item['tmdb_id'], item['type'])
+        return {"status": "success"}
+
+    @staticmethod
+    def _tick_everything(uid, tmdb_id):
+        """All the episodes shown so far, so the next one to come is the next to watch."""
+        try:
+            shown = titles.aired(tmdb_get(f"tv/{tmdb_id}"))
+        except Exception as e:
+            print(f"[EPISODES] {type(e).__name__}")
+            return
+        for season in {s for s, _ in shown}:
+            watching.set_episodes(uid, tmdb_id, season, [n for s, n in shown if s == season], True)
+
+    def season(self, me, q):
+        return self._tmdb(f"tv/{require_id(q.get('id'), 'id')}/season/{require_id(q.get('season'), 'season')}")
+
+    def episodes(self, me, q):
+        return watching.episodes(me['uid'], require_id(q.get('tmdb_id'), 'tmdb_id'))
+
+    def set_episodes(self, me, body):
+        numbers = body.get('episodes')
+        if not isinstance(numbers, list) or not 0 < len(numbers) <= 2000 or not all(type(n) is int and 0 <= n < 10_000 for n in numbers):
+            raise HttpError(400, "Missing or invalid episodes.")
+        watching.set_episodes(me['uid'], require_id(body.get('tmdb_id'), 'tmdb_id'), require_id(body.get('season'), 'season'), numbers, bool(body.get('on')))
+        return {"status": "success"}
+
+    def keep_watching(self, me, q):
+        found = []
+        started = watching.shows_started(me['uid'])
+        shows = titles.try_each(lambda item: tmdb_get(f"tv/{item['tmdb_id']}"), [{"type": "tv", "tmdb_id": i} for i in started])
+        for tmdb_id, show in zip(started, shows):
+            if not show:
+                continue
+            following = titles.next_episode(show, watching.episodes(me['uid'], tmdb_id))
+            if following:
+                found.append({"tmdb_id": tmdb_id, "type": "tv", "title": show.get('name') or "Untitled", "poster_path": show.get('poster_path'),
+                              "season": following[0], "episode": following[1]})
+        return found
+
+    # --- Watching together ---
+
+    def together(self, me, q):
+        tmdb_id, kind = require_id(q.get('tmdb_id'), 'tmdb_id'), require_media_type(q.get('type'))
+        friends = get_user_connections(me['uid'])
+        saved = watching.who_saved([f['uid'] for f in friends], tmdb_id, kind)
+        plans = watching.plans(me['uid'], tmdb_id, kind)
+        found = [{**f, "saved": f['uid'] in saved, "plan": plans.get(f['uid'])} for f in friends]
+        return sorted(found, key=lambda f: (f['plan'] is None, not f['saved']))
+
+    def plan_together(self, me, body):
+        item, friend, action = require_title(body.get('item')), str(body.get('uid') or ''), body.get('action')
+        title, about = str(item.get('title') or 'something')[:200], (item['tmdb_id'], item['type'])
+        if action not in ('ask', 'yes', 'no'):
+            raise HttpError(400, "Unknown action.")
+        if not are_connected(me['uid'], friend):
+            raise HttpError(403, "You can only ask friends.")
+        words = None
+        if action == 'no':
+            watching.drop_plan(me['uid'], friend, *about)
+        elif action == 'yes' or watching.plans(me['uid'], *about).get(friend) == 'received':
+            if not watching.agree(me['uid'], friend, *about):
+                raise HttpError(404, "They didn't ask, or changed their mind.")
+            words = f"Is in for {title}"
+            for uid in (me['uid'], friend):  # saved, so both hear when it's out
+                if not any(i['tmdb_id'] == item['tmdb_id'] for i in load_watchlist(uid)):
+                    add_to_watchlist({k: item.get(k) for k in watching.FIELDS}, user_id=uid)
+        else:
+            self._may_bother(me)
+            watching.ask(me['uid'], friend, *about)
+            words = f"Wants to watch {title} with you"
+        if words and claim_alert(friend, f"plan:{action}:{about[1]}-{about[0]}:{me['uid']}"):
+            alerts.deliver(friend, display_name(get_user(me['uid'])), words, url=alerts.title_path(about[1], about[0]), by=me['uid'])
+        return {"status": "success"}
+
+    def pick(self, me, q):
+        """Something out already that neither has watched. What both saved comes first."""
+        friend = q.get('uid') or ''
+        if not are_connected(me['uid'], friend):
+            raise HttpError(403, "You can only do this with friends.")
+        key = lambda i: (i['type'], i['tmdb_id'])
+        seen = {key(i) for uid in (me['uid'], friend) for i in watching.load_watched(uid)}
+        lists = [[i for i in load_watchlist(uid) if key(i) not in seen] for uid in (me['uid'], friend)]
+        mine, theirs = ({key(i): i for i, out in zip(items, titles.try_each(self._is_out, items)) if out} for items in lists)
+        both = [{**mine[k], "from": "both"} for k in mine.keys() & theirs.keys()]
+        rest = [{**i, "from": "me"} for k, i in mine.items() if k not in theirs] + [{**i, "from": "them"} for k, i in theirs.items() if k not in mine]
+        random.shuffle(both)
+        random.shuffle(rest)
+        return (both + rest)[:20]
+
+    @staticmethod
+    def _is_out(item):
+        year, now = str(item.get('release_year') or ''), datetime.now(timezone.utc)
+        if not year or year > str(now.year):
+            return False
+        if year < str(now.year):
+            return True
+        details = tmdb_get(f"{item['type']}/{item['tmdb_id']}")
+        return '' < (details.get('release_date') or details.get('first_air_date') or '') <= str(now.date())
+
     # --- Friends ---
+
+    @staticmethod
+    def _may_bother(me):
+        if not bothers.allow(me['uid']):
+            raise HttpError(429, "That's a lot in one go. Try again in an hour.")
+
+    def requests(self, me, q):
+        return get_requests(me['uid'])
+
+    def blocks(self, me, q):
+        return get_blocked(me['uid'])
+
+    def block(self, me, body):
+        other = require(body.get('uid'), "Missing uid.")
+        if other in (me['uid'], bot.UID) or not get_user(other):
+            raise HttpError(400, "This person can't be blocked.")
+        set_block(me['uid'], other, bool(body.get('on')))
+        return {"status": "success"}
+
+    def report(self, me, body):
+        reason, kind = body.get('reason'), body.get('kind')
+        if reason not in REASONS or (kind not in ('rated', 'commented') if kind else not body.get('uid')):
+            raise HttpError(400, "Missing or invalid report.")
+        if kind:
+            post = get_post(kind, require_id(body.get('id'), 'id'))
+            if not post:
+                raise HttpError(404, "That post is gone.")
+            about, reported, words = f"{kind}:{int(body['id'])}", post['user_id'], post['text'] or ''
+            media_type = post['type'] or get_media_brief(post['tmdb_id'])['type']
+            url = alerts.title_path(media_type, post['tmdb_id'])
+        else:
+            about, reported, words, url = f"person:{body['uid']}", str(body['uid']), '', f"/?person={urllib.parse.quote(str(body['uid']))}"
+        person = get_user(reported)
+        if not person:
+            raise HttpError(404, "User not found.")
+        self._may_bother(me)
+        if add_report(me['uid'], about, reported, reason, words) and admin_uid():
+            said = f': "{words[:120]}"' if words else ''
+            alerts.deliver(admin_uid(), f"Report: {reason}", f"{display_name(person)}{said}", url=url)
+        return {"status": "success"}
 
     def find_users(self, me, q):
         return get_public_users(current_uid=me['uid'], query=q.get('query'))
@@ -510,19 +767,26 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def change_connection(self, me, body):
         other = require(body.get('receiver_id'), "Missing receiver_id.")
         action = body.get('action', 'request')
-        if action not in ('request', 'remove'):
+        if action not in ('request', 'accept', 'remove'):
             raise HttpError(400, "Unknown action.")
-        already_friends = are_connected(me['uid'], other)
+        if action != 'remove' and connection_state(me['uid'], other) not in ('friends', 'sent'):
+            self._may_bother(me)
+        before = connection_state(me['uid'], other)
         if not manage_connection(me['uid'], other, action):
-            raise HttpError(403, "This person can't be added.")
-        if action == 'request' and not already_friends:
-            alerts.deliver(other, display_name(get_user(me['uid'])), "Added you as a friend", url="/?tab=friends")
-        return {"status": "success"}
+            raise HttpError(*((404, "There's no request from this person.") if action == 'accept' else (403, "This person can't be added.")))
+        after = connection_state(me['uid'], other)
+        if after != before and after:
+            words, url = (("Accepted your friend request", f"/?person={me['uid']}") if after == 'friends'
+                          else ("Wants to be your friend", "/?tab=friends"))
+            # Asking, cancelling and asking again tells them only once a day
+            if claim_alert(other, f"{after}:{me['uid']}:{datetime.now(timezone.utc).date()}"):
+                alerts.deliver(other, display_name(get_user(me['uid'])), words, url=url, by=me['uid'])
+        return {"status": "success", "state": after}
 
     # --- Ratings and comments ---
 
     def ratings(self, me, q):
-        return get_ratings(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'))
+        return get_ratings(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'), viewer=me['uid'])
 
     def add_rating(self, me, body):
         tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
@@ -533,54 +797,68 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not 0 < score <= 5:
             raise HttpError(400, "Score must be between 1 and 5.")
         if not add_rating(me['uid'], tmdb_id, body['score'], str(body.get('review') or ''),
-                          media_type=optional_media_type(body.get('media_type'))):
+                          media_type=optional_media_type(body.get('media_type')), spoiler=bool(body.get('spoiler'))):
             raise HttpError(500, "Could not save your rating.")
         return {"status": "success"}
 
     def remove_rating(self, me, q):
-        return {"status": "success" if delete_rating(require_id(q.get('rating_id'), 'rating_id'), me['uid']) else "error"}
+        rating_id = require_id(q.get('rating_id'), 'rating_id')
+        return {"status": "success" if delete_rating(rating_id, self._owner(me, 'rated', rating_id)) else "error"}
+
+    @staticmethod
+    def _owner(me, kind, post_id):
+        """Whose post to delete: only your own, unless you look after Vesper."""
+        post = get_post(kind, post_id) if me['uid'] == admin_uid() else None
+        return post['user_id'] if post else me['uid']
 
     def comments(self, me, q):
-        return get_comments(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'))
+        return get_comments(tmdb_id=require_id(q.get('tmdb_id'), 'tmdb_id'), viewer=me['uid'])
 
     def add_comment(self, me, body):
         tmdb_id = require_id(body.get('tmdb_id'), 'tmdb_id')
         content = str(require(body.get('content'), "Missing content."))
         target_id, parent_id = body.get('target_user_id'), body.get('parent_id')
+        parent = get_comment(require_id(parent_id, 'parent_id')) if parent_id else None
+        if parent_id and (not parent or is_blocked(me['uid'], parent['user_id'])):
+            raise HttpError(404, "That post is gone.")
         if not add_comment(me['uid'], tmdb_id, content, target_user_id=target_id, parent_id=parent_id,
-                           media_type=optional_media_type(body.get('media_type'))):
+                           media_type=optional_media_type(body.get('media_type')), spoiler=bool(body.get('spoiler'))):
             raise HttpError(500, "Could not post your comment.")
 
         recipient = None
-        if parent_id:
-            parent = get_comment(parent_id)
-            if parent and parent['user_id'] != me['uid']:
+        if parent:
+            if parent['user_id'] != me['uid']:
                 recipient, verb = parent['user_id'], "Replied"
         elif target_id and target_id != me['uid'] and can_view_watchlist(me['uid'], target_id):
             recipient, verb = target_id, f"On {body.get('media_title') or 'a title'}"
         if recipient:
             media_type = optional_media_type(body.get('media_type')) or get_media_brief(tmdb_id)['type']
             alerts.deliver(recipient, display_name(get_user(me['uid'])), f"{verb}: \"{content[:80]}\"",
-                           url=alerts.title_path(media_type, tmdb_id))
+                           url=alerts.title_path(media_type, tmdb_id), by=me['uid'])
         return {"status": "success"}
 
     def remove_comment(self, me, q):
-        return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
+        comment_id = require_id(q.get('comment_id'), 'comment_id')
+        return {"status": "success" if delete_comment(comment_id, self._owner(me, 'commented', comment_id)) else "error"}
 
     def profile_page(self, me, q):
         uid = q.get('uid') or me['uid']
         user = get_user(uid)
-        if not user:
+        blocked = has_blocked(me['uid'], uid)
+        if not user or (is_blocked(me['uid'], uid) and not blocked):
             raise HttpError(404, "User not found.")
         page = {"user": {k: user[k] for k in ('uid', 'display_name', 'photo_url')},
                 "is_me": uid == me['uid'], "is_friend": are_connected(me['uid'], uid)}
+        if blocked:
+            return {**page, "blocked": True, "state": None}
+        page["state"] = connection_state(me['uid'], uid)
         if not can_view_watchlist(me['uid'], uid):
             return {**page, "private": True}
         return {
             **page, "joined": str(user['created_at'])[:10], "friends": len(get_user_connections(uid)),
             "posts": self._with_titles(feed.group(get_events(me['uid'], by=uid), limit=80)),
             "likes": self._with_titles(feed.group(get_events(me['uid'], liked_by=uid), limit=80)),
-            "films": load_watchlist(uid),
+            "films": load_watchlist(uid), "watched": watching.load_watched(uid),
         }
 
     def friends_feed(self, me, q):
@@ -602,7 +880,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if kind not in ('rated', 'commented'):
             raise HttpError(400, "Unknown kind of post.")
         post = get_post(kind, post_id)
-        if not post:
+        if not post or is_blocked(me['uid'], post['user_id']):
             raise HttpError(404, "That post is gone.")
         on = bool(body.get('on'))
         set_like(me['uid'], kind, post_id, on)
@@ -610,7 +888,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if on and post['user_id'] != me['uid'] and claim_alert(post['user_id'], f"like:{kind}:{post_id}:{me['uid']}"):
             brief = get_media_brief(post['tmdb_id'], post['type'])
             alerts.deliver(post['user_id'], display_name(get_user(me['uid'])), f"Liked your post about {brief['title']}",
-                           url=alerts.title_path(brief['type'], post['tmdb_id']))
+                           url=alerts.title_path(brief['type'], post['tmdb_id']), by=me['uid'])
         return {"status": "success"}
 
     def activity(self, me, q):
@@ -671,6 +949,16 @@ GET_ROUTES = {
     '/api/connections': (CustomHandler.connections, False),
     '/api/watchlist': (CustomHandler.watchlist, False),
     '/api/profile': (CustomHandler.profile_page, False),
+    '/api/requests': (CustomHandler.requests, False),
+    '/api/blocks': (CustomHandler.blocks, False),
+    '/api/invite': (CustomHandler.invite, False),
+    '/api/invite/from': (CustomHandler.invite_from, True),
+    '/api/watched': (CustomHandler.watched, False),
+    '/api/season': (CustomHandler.season, True),
+    '/api/episodes': (CustomHandler.episodes, False),
+    '/api/keep-watching': (CustomHandler.keep_watching, False),
+    '/api/together': (CustomHandler.together, False),
+    '/api/pick': (CustomHandler.pick, False),
     '/api/feed': (CustomHandler.friends_feed, False),
     '/api/posts': (CustomHandler.title_posts, False),
     '/api/notifications': (CustomHandler.inbox, False),
@@ -690,6 +978,13 @@ POST_ROUTES = {
     '/api/user/sync': (CustomHandler.sync_user, False),
     '/api/user/settings': (CustomHandler.settings, False),
     '/api/like': (CustomHandler.like, False),
+    '/api/block': (CustomHandler.block, False),
+    '/api/report': (CustomHandler.report, False),
+    '/api/invite/accept': (CustomHandler.accept_invite, False),
+    '/api/account/delete': (CustomHandler.leave, False),
+    '/api/watched': (CustomHandler.set_watched, False),
+    '/api/episodes': (CustomHandler.set_episodes, False),
+    '/api/together': (CustomHandler.plan_together, False),
     '/api/notifications/read': (CustomHandler.read_inbox, False),
     '/api/push/subscribe': (CustomHandler.subscribe, False),
     '/api/push/unsubscribe': (CustomHandler.unsubscribe, False),

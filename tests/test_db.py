@@ -6,7 +6,7 @@ class VisibilityTest(DbTestCase):
         self.add_user("owner")
         self.add_user("friend")
         self.add_user("stranger")
-        self.assertTrue(db.manage_connection("friend", "owner", "request"))
+        self.befriend("friend", "owner")
         db.update_user_settings("owner", is_public=False)
         self.assertTrue(db.can_view_watchlist("owner", "owner"))
         self.assertTrue(db.can_view_watchlist("friend", "owner"))
@@ -28,7 +28,7 @@ class VisibilityTest(DbTestCase):
     def test_friendship_works_both_ways_and_can_be_removed(self):
         self.add_user("a")
         self.add_user("b")
-        db.manage_connection("a", "b", "request")
+        self.befriend("a", "b")
         self.assertTrue(db.are_connected("b", "a"))
         db.manage_connection("b", "a", "request")
         self.assertEqual(len(db.get_user_connections("a")), 1)

@@ -24,8 +24,8 @@ class RemoveGoogleAccountsTest(DbTestCase):
         db.add_comment("bob", 603, "reply to ann", parent_id=self.posts["ann"], media_type="movie")
         for uid, post in (("ann", "old"), ("old", "ann"), ("bob", "ann")):
             db.set_like(uid, "commented", self.posts[post], True)
-        db.manage_connection("ann", "old", "request")
-        db.manage_connection("ann", "bob", "request")
+        self.befriend("ann", "old")
+        self.befriend("ann", "bob")
 
     def run_tool(self, *args):
         out = io.StringIO()
@@ -34,7 +34,7 @@ class RemoveGoogleAccountsTest(DbTestCase):
         return out.getvalue()
 
     def everything(self):
-        tables = [*tool.OWNED, "users", "connections", "likes"]
+        tables = {"users", *(t for t, _ in db.OWNED)}
         return {t: sorted(map(repr, db._query(f"SELECT * FROM {t};", fetch=True))) for t in tables}
 
     def test_without_delete_it_only_lists(self):
@@ -49,8 +49,8 @@ class RemoveGoogleAccountsTest(DbTestCase):
     def test_delete_takes_the_google_account_and_everything_of_theirs(self):
         self.run_tool("--delete")
         self.assertEqual({r[0] for r in db._query("SELECT uid FROM users;", fetch=True)}, {"ann", "bob", "vesper"})
-        for table in tool.OWNED:
-            self.assertEqual(db._query(f"SELECT COUNT(*) FROM {table} WHERE user_id = ?;", ("old",), fetch=True), [(0,)], table)
+        for table, column in db.OWNED:
+            self.assertEqual(db._query(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?;", ("old",), fetch=True), [(0,)], table)
         self.assertEqual([r[0] for r in db._query("SELECT content FROM comments ORDER BY id;", fetch=True)], ["by ann", "reply to ann"])
         self.assertEqual(db._query("SELECT user_id, post_id FROM likes;", fetch=True), [("bob", self.posts["ann"])])
         self.assertEqual(db._query("SELECT requester_id, receiver_id FROM connections;", fetch=True), [("ann", "bob")])

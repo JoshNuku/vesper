@@ -19,13 +19,13 @@ def push_to_devices(user_id, payload):
     return results
 
 
-def deliver(user_id, title, body, url="/", key=None):
+def deliver(user_id, title, body, url="/", key=None, by=None):
     """False only if every device failed, so the caller can retry. Passing the
-    same key again won't add a second inbox entry."""
+    same key again won't add a second inbox entry. by is the person who caused it."""
     if user_id == bot.UID:
         return True  # nobody reads its inbox
     if not get_user(user_id):
         return False
-    add_notification(user_id, title, body, url, key)
+    add_notification(user_id, title, body, url, key, by)
     results = push_to_devices(user_id, {"title": title, "body": body, "url": url})
     return not results or any(results)

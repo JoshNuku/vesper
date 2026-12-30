@@ -6,10 +6,12 @@ import requests
 
 import alerts
 import titles
+import watching
 from db import claim_alert, get_user, get_user_ids, init_db, load_watchlist, release_alert
 
 DEFAULT_TMDB_API_KEY = "802b2c4b88ea1183e50e6b285a27696e"
 TMDB_API_KEY = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
+FAR_BEHIND = 3  # episodes. Someone this far back doesn't want to hear about the newest one
 WHEN = {0: "Out today", 7: "One week to go"}
 MOVIE_RELEASES = {"cinema": "Cinema Release", "digital": "Digital Release"}
 
@@ -31,7 +33,9 @@ def alert_once(user_id, tmdb_id, media_type, title, release_format, release_date
         return False
     sent = False
     try:
-        sent = alerts.deliver(user_id, title, f"{WHEN[days]}: {release_format}",
+        friends = watching.watching_with(user_id, tmdb_id, media_type)
+        company = f". You're watching with {' and '.join(friends)}" if friends else ""
+        sent = alerts.deliver(user_id, title, f"{WHEN[days]}: {release_format}{company}",
                               url=alerts.title_path(media_type, tmdb_id), key=key)
     finally:
         if not sent:
@@ -59,6 +63,11 @@ def release_dates(tmdb_id, media_type, country):
     return [(name, episode.get("air_date"), number != 1)]
 
 
+def far_behind(user_id, tmdb_id):
+    done = watching.episodes(user_id, tmdb_id)
+    return bool(done) and titles.episodes_behind(_tmdb(f"tv/{tmdb_id}"), done) >= FAR_BEHIND
+
+
 def check_releases_for_user(user_id):
     sent = 0
     country = (get_user(user_id) or {}).get("country")
@@ -66,6 +75,8 @@ def check_releases_for_user(user_id):
         tmdb_id, media_type = item.get("tmdb_id"), item.get("type", "movie")
         try:
             for release_format, day, on_the_day_only in release_dates(tmdb_id, media_type, country):
+                if on_the_day_only and calculate_days_until(day) == 0 and far_behind(user_id, tmdb_id):
+                    continue
                 sent += bool(alert_once(user_id, tmdb_id, media_type, item.get("title", "Untitled"),
                                         release_format, day, on_the_day_only))
         except Exception as e:

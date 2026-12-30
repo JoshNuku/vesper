@@ -4199,3 +4199,254 @@ a.landing-logo {
 .profile-none {
   padding: 1.5rem 0;
 }
+
+/* Friends: requests, watching together, picks */
+.person-open small {
+  display: block;
+  color: var(--g-subtext);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+span.person-open {
+  cursor: default;
+}
+
+.person-row .g-btn {
+  flex-shrink: 0;
+}
+
+.friend-links {
+  margin-bottom: 1.5rem;
+}
+
+.pane-note {
+  margin-top: 1rem;
+}
+
+.pick {
+  text-align: center;
+}
+
+.pick > button {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pick img {
+  display: block;
+  width: min(200px, 50vw);
+  aspect-ratio: 2 / 3;
+  margin: 0 auto 1rem;
+  border-radius: 14px;
+  object-fit: cover;
+}
+
+.pick strong {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.pick > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.profile-head > div {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.profile-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin-top: 0.35rem;
+}
+
+.inviter {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 1.5rem !important;
+}
+
+.inviter[hidden] {
+  display: none;
+}
+
+.inviter img {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+
+.inviter strong {
+  color: var(--g-text);
+}
+
+/* Spoilers: the words are there but can't be made out until tapped */
+.spoiler {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  max-height: 8rem;
+  margin: 0.25rem 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--g-surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.spoiler-text {
+  display: block;
+  padding: 0.75rem;
+  filter: blur(8px);
+  opacity: 0.45;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.spoiler-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+/* Episodes */
+.summary-note {
+  margin: 0 0.75rem 0 auto;
+  color: var(--g-subtext);
+  font-size: 0.9375rem;
+  font-weight: 400;
+}
+
+.season {
+  padding-left: 0.75rem;
+}
+
+.season summary {
+  font-weight: 500;
+}
+
+.more-details .season:not([open]) summary::after {
+  margin-bottom: 4px;
+  transform: rotate(45deg);
+}
+
+.episode {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-height: 48px;
+  cursor: pointer;
+}
+
+.episode input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  accent-color: #f59e0b;
+}
+
+.episode span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.episode small {
+  display: block;
+  color: var(--g-subtext);
+}
+
+.keep-watching ul {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+.keep-watching li {
+  display: flex;
+  align-items: center;
+}
+
+/* Filled in, the tick inside the circle would vanish */
+.title-action[data-watched-id][aria-pressed="true"] .icon {
+  fill: none;
+  color: #f59e0b;
+}
+
+.keep-watching .upcoming-item {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Installing */
+#installPane {
+  text-align: center;
+}
+
+#installPane img {
+  width: 84px;
+  height: 84px;
+  border-radius: 20px;
+}
+
+#installPane p {
+  max-width: 22rem;
+  margin: 1rem auto 1.5rem;
+}
+
+.install-steps {
+  display: grid;
+  gap: 0.5rem;
+  text-align: left;
+  list-style: none;
+}
+
+.install-steps li {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-height: 52px;
+}
+
+#paneBody {
+  gap: 0;
+}
+
+.title-actions {
+  max-width: 34rem;
+}
+
+@media (max-width: 600px) {
+  .title-actions {
+    flex-wrap: wrap;
+  }
+
+  .title-post {
+    flex: 1 0 100%;
+    margin-right: 0;
+  }
+
+  .title-action {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .profile-tabs button {
+    font-size: 0.9375rem;
+  }
+}

@@ -431,7 +431,10 @@ def init_db():
                               ("users", "country VARCHAR(2)"),
                               # Empty for accounts made with Google, before usernames
                               ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT"), ("users", "recovery_hash VARCHAR(64)"),
-                              ("users", "mute_bot BOOLEAN DEFAULT FALSE")):
+                              ("users", "mute_bot BOOLEAN DEFAULT FALSE"), ("users", "invite_code VARCHAR(32)"),
+                              ("ratings", "spoiler BOOLEAN DEFAULT FALSE"), ("comments", "spoiler BOOLEAN DEFAULT FALSE"),
+                              # Who caused it, so it can go when they leave
+                              ("notifications", "from_id VARCHAR(128)")):
             try:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
@@ -446,6 +449,18 @@ def init_db():
                 expires_at BIGINT NOT NULL
             );
         """)
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_invite_uq_idx ON users (invite_code);")
+        person, title = "VARCHAR(128) NOT NULL", "tmdb_id INTEGER NOT NULL, type VARCHAR(10) NOT NULL"
+        for table, columns in (
+                ("blocks", f"blocker_id {person}, blocked_id {person}, PRIMARY KEY (blocker_id, blocked_id)"),
+                ("reports", f"reporter_id {person}, about VARCHAR(160) NOT NULL, reported_id {person}, reason VARCHAR(20) NOT NULL, "
+                            "words TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (reporter_id, about)"),
+                ("watched", f"user_id {person}, {title}, title TEXT NOT NULL, poster_path TEXT, vote_average NUMERIC, release_year VARCHAR(10), "
+                            "watched_at TIMESTAMP NOT NULL, PRIMARY KEY (user_id, tmdb_id, type)"),
+                ("episodes", f"user_id {person}, tmdb_id INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL, "
+                             "seen_at TIMESTAMP NOT NULL, PRIMARY KEY (user_id, tmdb_id, season, episode)"),
+                ("plans", f"from_id {person}, to_id {person}, {title}, agreed BOOLEAN DEFAULT FALSE, PRIMARY KEY (from_id, to_id, tmdb_id, type)")):
+            cursor.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns});")
         conn.commit()
 
         conn.close()
@@ -686,131 +701,151 @@ def remove_from_watchlist(tmdb_id, user_id='default_user'):
         print("[DB ERROR] remove_from_watchlist failed:", e)
         return False
 
+def _people(rows):
+    return [dict(zip(("uid", "display_name", "photo_url"), r)) for r in rows]
+
+# Blocking works both ways: neither person sees the other. Takes the viewer twice.
+def _not_blocked(column):
+    return f"""NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = {column})
+                                                  OR (b.blocked_id = ? AND b.blocker_id = {column}))"""
+
 def get_public_users(current_uid=None, query=None):
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        sql = "SELECT uid, display_name, photo_url FROM users WHERE is_public = TRUE" if db_url else "SELECT uid, display_name, photo_url FROM users WHERE (is_public = 1 OR is_public = true)"
-        params = []
-        if current_uid:
-            sql += " AND uid != %s" if db_url else " AND uid != ?"
-            params.append(current_uid)
-        if query:
-            sql += " AND LOWER(display_name) LIKE %s" if db_url else " AND LOWER(display_name) LIKE ?"
-            params.append(f"%{query.lower()}%")
-        sql += " ORDER BY display_name ASC LIMIT 50;"
-        cursor.execute(sql, tuple(params))
-        rows = cursor.fetchall()
-        users = []
-        for r in rows:
-            if isinstance(r, dict) or hasattr(r, 'keys'):
-                users.append({"uid": r["uid"], "display_name": r["display_name"], "photo_url": r["photo_url"]})
-            else:
-                users.append({"uid": r[0], "display_name": r[1], "photo_url": r[2]})
-        conn.close()
-        return users
-    except Exception as e:
-        print("[DB ERROR] get_public_users failed:", e)
-        return []
+    me = current_uid or ""
+    return _people(_query(f"""
+        SELECT uid, display_name, photo_url FROM users
+        WHERE is_public = ? AND uid <> ? AND LOWER(display_name) LIKE ? AND {_not_blocked("uid")}
+        ORDER BY display_name ASC LIMIT 50;""", (True, me, f"%{(query or '').lower()}%", me, me), fetch=True))
+
+def _connected(user_id, where, params):
+    return _people(_query(f"""
+        SELECT DISTINCT u.uid, u.display_name, u.photo_url FROM connections c
+        JOIN users u ON u.uid = CASE WHEN c.requester_id = ? THEN c.receiver_id ELSE c.requester_id END
+        WHERE {where} ORDER BY u.display_name;""", (user_id, *params), fetch=True))
 
 def get_user_connections(user_id):
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        sql = """
-            SELECT u.uid, u.display_name, u.photo_url, c.status, c.requester_id
-            FROM connections c
-            JOIN users u ON (u.uid = CASE WHEN c.requester_id = %s THEN c.receiver_id ELSE c.requester_id END)
-            WHERE c.requester_id = %s OR c.receiver_id = %s;
-        """ if db_url else """
-            SELECT u.uid, u.display_name, u.photo_url, c.status, c.requester_id
-            FROM connections c
-            JOIN users u ON (u.uid = CASE WHEN c.requester_id = ? THEN c.receiver_id ELSE c.requester_id END)
-            WHERE c.requester_id = ? OR c.receiver_id = ?;
-        """
-        cursor.execute(sql, (user_id, user_id, user_id))
-        rows = cursor.fetchall()
-        connections = []
-        for r in rows:
-            if isinstance(r, dict) or hasattr(r, 'keys'):
-                connections.append({
-                    "uid": r["uid"], "display_name": r["display_name"], "photo_url": r["photo_url"],
-                    "status": r["status"], "is_incoming": r["requester_id"] != user_id
-                })
-            else:
-                connections.append({
-                    "uid": r[0], "display_name": r[1], "photo_url": r[2],
-                    "status": r[3], "is_incoming": r[4] != user_id
-                })
-        conn.close()
-        return connections
-    except Exception as e:
-        print("[DB ERROR] get_user_connections failed:", e)
-        return []
+    return _connected(user_id, "c.status = 'accepted' AND (c.requester_id = ? OR c.receiver_id = ?)", (user_id, user_id))
+
+def get_requests(user_id):
+    """People waiting for this person's answer, and the ones they are waiting on."""
+    return {"incoming": _connected(user_id, "c.status <> 'accepted' AND c.receiver_id = ?", (user_id,)),
+            "sent": [p["uid"] for p in _connected(user_id, "c.status <> 'accepted' AND c.requester_id = ?", (user_id,))]}
+
+def connection_state(me, other):
+    """'friends', 'sent', 'received' or None."""
+    rows = _query("""SELECT status, requester_id FROM connections
+                     WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?);""", (me, other, other, me), fetch=True)
+    if any(status == "accepted" for status, _ in rows):
+        return "friends"
+    return ("sent" if rows[0][1] == me else "received") if rows else None
 
 def are_connected(a, b):
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute(_sql("""
-            SELECT 1 FROM connections
-            WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?);
-        """), (a, b, b, a))
-        return cursor.fetchone() is not None
-    finally:
-        conn.close()
+    return connection_state(a, b) == "friends"
+
+def is_blocked(a, b):
+    """Whether either has blocked the other."""
+    return bool(_query("SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?);",
+                       (a, b, b, a), fetch=True))
+
+def has_blocked(me, other):
+    return bool(_query("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?;", (me, other), fetch=True))
+
+def get_blocked(me):
+    return _people(_query("""SELECT u.uid, u.display_name, u.photo_url FROM blocks b JOIN users u ON u.uid = b.blocked_id
+                             WHERE b.blocker_id = ? ORDER BY u.display_name;""", (me,), fetch=True))
+
+def set_block(me, other, on):
+    if not on:
+        _query("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?;", (me, other))
+        return
+    _query("INSERT INTO blocks (blocker_id, blocked_id) VALUES (?, ?) ON CONFLICT DO NOTHING;", (me, other))
+    manage_connection(me, other, "remove")
+    for a, b in ((me, other), (other, me)):
+        _query("DELETE FROM notifications WHERE user_id = ? AND from_id = ?;", (a, b))
 
 def can_view_watchlist(viewer, owner):
     if viewer == owner:
         return True
     user = get_user(owner)
-    return bool(user) and (user["is_public"] or are_connected(viewer, owner))
+    return bool(user) and not is_blocked(viewer, owner) and (user["is_public"] or are_connected(viewer, owner))
 
-def manage_connection(requester_id, receiver_id, action="request"):
-    if action == "request":
-        if requester_id == receiver_id:
-            return False
-        if are_connected(requester_id, receiver_id):
-            return True
-        receiver = get_user(receiver_id)
-        if not receiver or not receiver["is_public"]:
-            return False
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        if action == "request":
-            if db_url:
-                cursor.execute("INSERT INTO connections (requester_id, receiver_id, status) VALUES (%s, %s, 'accepted') ON CONFLICT (requester_id, receiver_id) DO NOTHING;", (requester_id, receiver_id))
-            else:
-                cursor.execute("INSERT OR REPLACE INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'accepted');", (requester_id, receiver_id))
-        elif action == "remove":
-            if db_url:
-                cursor.execute("DELETE FROM connections WHERE (requester_id = %s AND receiver_id = %s) OR (requester_id = %s AND receiver_id = %s);", (requester_id, receiver_id, receiver_id, requester_id))
-            else:
-                cursor.execute("DELETE FROM connections WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?);", (requester_id, receiver_id, receiver_id, requester_id))
-        conn.commit()
-        conn.close()
+def manage_connection(me, other, action="request"):
+    """request, accept or remove. False if it isn't allowed."""
+    if action == "remove":
+        _query("DELETE FROM connections WHERE (requester_id = ? AND receiver_id = ?) OR (requester_id = ? AND receiver_id = ?);",
+               (me, other, other, me))
+        _query("DELETE FROM plans WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?);", (me, other, other, me))
         return True
-    except Exception as e:
-        print("[DB ERROR] manage_connection failed:", e)
+    accepted = _query("UPDATE connections SET status = 'accepted' WHERE requester_id = ? AND receiver_id = ?;", (other, me))
+    if accepted or action == "accept":
+        return bool(accepted)
+    receiver = get_user(other)
+    if me == other or not receiver or is_blocked(me, other):
         return False
+    if connection_state(me, other):
+        return True
+    if not receiver["is_public"]:
+        return False
+    _query("INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'pending') ON CONFLICT DO NOTHING;", (me, other))
+    return True
 
-def add_rating(user_id, tmdb_id, score, review="", media_type=None):
+def befriend(a, b):
+    """Friends straight away, for someone who used the other's own invite link."""
+    manage_connection(a, b, "remove")
+    _query("INSERT INTO connections (requester_id, receiver_id, status) VALUES (?, ?, 'accepted') ON CONFLICT DO NOTHING;", (a, b))
+
+def get_invite_code(uid, make):
+    find = lambda: _query("SELECT invite_code FROM users WHERE uid = ?;", (uid,), fetch=True)[0][0]
+    if not find():
+        _query("UPDATE users SET invite_code = ? WHERE uid = ? AND invite_code IS NULL;", (make(), uid))
+    return find()
+
+def get_inviter(code):
+    rows = _query("SELECT uid, display_name, photo_url FROM users WHERE invite_code = ?;", (code,), fetch=True) if code else []
+    return _people(rows)[0] if rows else None
+
+def add_report(reporter, about, reported, reason, words):
+    """False if they had already reported it."""
+    return _query("INSERT INTO reports (reporter_id, about, reported_id, reason, words) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING;",
+                  (reporter, about, reported, reason, words)) == 1
+
+# Every column that says whose row it is
+OWNED = (("watchlist", "user_id"), ("ratings", "user_id"), ("comments", "user_id"), ("custom_reminders", "user_id"), ("sent_alerts", "user_id"),
+         ("push_subscriptions", "user_id"), ("notifications", "user_id"), ("notifications", "from_id"), ("sessions", "user_id"), ("likes", "user_id"),
+         ("connections", "requester_id"), ("connections", "receiver_id"), ("blocks", "blocker_id"), ("blocks", "blocked_id"),
+         ("reports", "reporter_id"), ("reports", "reported_id"), ("watched", "user_id"), ("episodes", "user_id"), ("plans", "from_id"), ("plans", "to_id"))
+
+def delete_accounts(cursor, who, params=()):
+    """Everything belonging to the users that `who` selects, other people's replies to
+    their posts, and any likes left without a post. The caller commits."""
+    run = lambda sql: cursor.execute(_sql(sql.format(who=who)), tuple(params) * sql.count("{who}"))
+    run("DELETE FROM comments WHERE parent_id IN (SELECT id FROM comments WHERE user_id IN ({who}))")
+    for table, column in OWNED:
+        run(f"DELETE FROM {table} WHERE {column} IN ({{who}})")
+    run("DELETE FROM likes WHERE kind = 'commented' AND post_id NOT IN (SELECT id FROM comments)")
+    run("DELETE FROM likes WHERE kind = 'rated' AND post_id NOT IN (SELECT id FROM ratings)")
+    run("DELETE FROM users WHERE uid IN ({who})")
+
+def delete_account(uid):
+    conn = get_connection()
+    try:
+        delete_accounts(conn.cursor(), "SELECT uid FROM users WHERE uid = ?", (uid,))
+        conn.commit()  # all of it or none of it
+    finally:
+        conn.close()
+
+def add_rating(user_id, tmdb_id, score, review="", media_type=None, spoiler=False):
     try:
         _query("""
-            INSERT INTO ratings (user_id, tmdb_id, score, review, media_type) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (user_id, tmdb_id) DO UPDATE SET score = excluded.score, review = excluded.review,
+            INSERT INTO ratings (user_id, tmdb_id, score, review, media_type, spoiler) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (user_id, tmdb_id) DO UPDATE SET score = excluded.score, review = excluded.review, spoiler = excluded.spoiler,
                 media_type = COALESCE(excluded.media_type, ratings.media_type), updated_at = CURRENT_TIMESTAMP;
-        """, (user_id, int(tmdb_id), float(score), review, media_type))
+        """, (user_id, int(tmdb_id), float(score), review, media_type, spoiler))
         return True
     except Exception as e:
         print("[DB ERROR] add_rating failed:", type(e).__name__)
         return False
 
-def get_ratings(tmdb_id=None, user_id=None):
+def get_ratings(tmdb_id=None, user_id=None, viewer=None):
     db_url = get_db_url()
     try:
         conn = get_connection()
@@ -824,6 +859,9 @@ def get_ratings(tmdb_id=None, user_id=None):
         if user_id:
             where.append("r.user_id = %s" if db_url else "r.user_id = ?")
             params.append(user_id)
+        if viewer:
+            where.append(_sql(_not_blocked("r.user_id")))
+            params += [viewer, viewer]
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY r.updated_at DESC LIMIT 50;"
@@ -866,29 +904,17 @@ def delete_rating(rating_id, user_id):
         return False
 
 def delete_comment(comment_id, user_id):
-    db_url = get_db_url()
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        # Cascade delete child replies
-        sql_replies = "DELETE FROM comments WHERE parent_id = %s;" if db_url else "DELETE FROM comments WHERE parent_id = ?;"
-        cursor.execute(sql_replies, (int(comment_id),))
-        
-        # Delete comment
-        sql = "DELETE FROM comments WHERE id = %s AND user_id = %s;" if db_url else "DELETE FROM comments WHERE id = ? AND user_id = ?;"
-        cursor.execute(sql, (int(comment_id), str(user_id)))
-        conn.commit()
-        conn.close()
-        return True
-    except Exception as e:
-        print("[DB ERROR] delete_comment failed:", e)
+    """Theirs only, with the replies to it."""
+    if not _query("DELETE FROM comments WHERE id = ? AND user_id = ?;", (int(comment_id), str(user_id))):
         return False
+    _query("DELETE FROM comments WHERE parent_id = ?;", (int(comment_id),))
+    return True
 
-def add_comment(user_id, tmdb_id, content, target_user_id=None, parent_id=None, media_type=None):
+def add_comment(user_id, tmdb_id, content, target_user_id=None, parent_id=None, media_type=None, spoiler=False):
     parent = int(parent_id) if str(parent_id).isdigit() else None
     try:
-        _query("INSERT INTO comments (user_id, tmdb_id, target_user_id, parent_id, content, media_type) VALUES (?, ?, ?, ?, ?, ?);",
-               (user_id, int(tmdb_id), target_user_id, parent, content, media_type))
+        _query("INSERT INTO comments (user_id, tmdb_id, target_user_id, parent_id, content, media_type, spoiler) VALUES (?, ?, ?, ?, ?, ?, ?);",
+               (user_id, int(tmdb_id), target_user_id, parent, content, media_type, spoiler))
         return True
     except Exception as e:
         print("[DB ERROR] add_comment failed:", type(e).__name__)
@@ -914,7 +940,7 @@ def get_comment(comment_id):
         print("[DB ERROR] get_comment failed:", e)
         return None
 
-def get_comments(tmdb_id=None, target_user_id=None, user_id=None):
+def get_comments(tmdb_id=None, target_user_id=None, user_id=None, viewer=None):
     db_url = get_db_url()
     try:
         conn = get_connection()
@@ -931,6 +957,9 @@ def get_comments(tmdb_id=None, target_user_id=None, user_id=None):
         if user_id:
             where.append("c.user_id = %s" if db_url else "c.user_id = ?")
             params.append(user_id)
+        if viewer:
+            where.append(_sql(_not_blocked("c.user_id")))
+            params += [viewer, viewer]
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY c.created_at DESC LIMIT 200;"
@@ -1233,11 +1262,11 @@ def get_subscriptions(user_id):
                   (user_id,), fetch=True)
     return [dict(zip(("endpoint", "p256dh", "auth"), r)) for r in rows]
 
-def add_notification(user_id, title, body, url="/", alert_key=None):
+def add_notification(user_id, title, body, url="/", alert_key=None, from_id=None):
     _query("""
-        INSERT INTO notifications (user_id, alert_key, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO notifications (user_id, alert_key, title, body, url, from_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (user_id, alert_key) DO NOTHING;
-    """, (user_id, alert_key, title, body, url, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
+    """, (user_id, alert_key, title, body, url, from_id, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
 
 def get_notifications(user_id):
     rows = _query("SELECT id, title, body, url, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50;",
@@ -1253,8 +1282,9 @@ def mark_notifications_read(user_id, up_to):
 POST_TABLES = {"rated": "ratings", "commented": "comments"}
 
 def get_post(kind, post_id):
-    rows = _query(f"SELECT user_id, tmdb_id, media_type FROM {POST_TABLES[kind]} WHERE id = ?;", (post_id,), fetch=True)
-    return dict(zip(("user_id", "tmdb_id", "type"), rows[0])) if rows else None
+    words = "review" if kind == "rated" else "content"
+    rows = _query(f"SELECT user_id, tmdb_id, media_type, {words} FROM {POST_TABLES[kind]} WHERE id = ?;", (post_id,), fetch=True)
+    return dict(zip(("user_id", "tmdb_id", "type", "text"), rows[0])) if rows else None
 
 def set_like(user_id, kind, post_id, on):
     if on:
@@ -1265,44 +1295,49 @@ def set_like(user_id, kind, post_id, on):
 
 def get_events(viewer, title=None, limit=80, also=None, by=None, liked_by=None):
     """Posts newest first. With no title: what the viewer and their friends posted
-    and what friends saved, plus one more account if given. With (tmdb_id, type): everyone's posts about that title.
+    and what friends saved or watched, plus one more account if given. With (tmdb_id, type): everyone's posts about that title.
     by and liked_by give one person's posts, or the posts they liked."""
+    posts = "e.kind IN ('rated', 'commented')"
     if by:
-        where, params = "e.kind <> 'saved' AND e.user_id = ?", (by,)
+        where, params = f"{posts} AND e.user_id = ?", (by,)
     elif liked_by:
         where, params = "EXISTS (SELECT 1 FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id AND l.user_id = ?)", (liked_by,)
     elif title:
-        where, params = "e.kind <> 'saved' AND e.tmdb_id = ? AND (e.type = ? OR e.type IS NULL)", tuple(title)
+        where, params = f"{posts} AND e.tmdb_id = ? AND (e.type = ? OR e.type IS NULL)", tuple(title)
     else:
-        where = """((e.kind <> 'saved' AND e.user_id IN (?, ?)) OR e.user_id IN (
+        where = f"""(({posts} AND e.user_id IN (?, ?)) OR e.user_id IN (
             SELECT CASE WHEN requester_id = ? THEN receiver_id ELSE requester_id END
-            FROM connections WHERE requester_id = ? OR receiver_id = ?))"""
+            FROM connections WHERE status = 'accepted' AND (requester_id = ? OR receiver_id = ?)))"""
         params = (viewer, also or viewer, viewer, viewer, viewer)
     saved_type = "(SELECT MIN(w.type) FROM watchlist w WHERE w.tmdb_id = p.tmdb_id)"
     rows = _query(f"""
         WITH events AS (
             SELECT 'saved' AS kind, 0 AS id, user_id, tmdb_id, type, title, poster_path,
-                   CAST(NULL AS NUMERIC) AS score, CAST(NULL AS TEXT) AS note, added_at AS happened_at FROM watchlist
+                   CAST(NULL AS NUMERIC) AS score, CAST(NULL AS TEXT) AS note, added_at AS happened_at, FALSE AS spoiler FROM watchlist
+            UNION ALL
+            SELECT 'watched', 0, w.user_id, w.tmdb_id, w.type, w.title, w.poster_path, CAST(NULL AS NUMERIC), CAST(NULL AS TEXT), w.watched_at, FALSE
+            FROM watched w WHERE NOT EXISTS (SELECT 1 FROM ratings r WHERE r.user_id = w.user_id AND r.tmdb_id = w.tmdb_id
+                                             AND (r.media_type = w.type OR r.media_type IS NULL))
             UNION ALL
             SELECT 'rated', p.id, p.user_id, p.tmdb_id, COALESCE(p.media_type, {saved_type}), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
-                   p.score, p.review, p.updated_at FROM ratings p
+                   p.score, p.review, p.updated_at, COALESCE(p.spoiler, FALSE) FROM ratings p
             UNION ALL
             SELECT 'commented', p.id, p.user_id, p.tmdb_id, COALESCE(p.media_type, {saved_type}), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
-                   CAST(NULL AS NUMERIC), p.content, p.created_at FROM comments p WHERE p.parent_id IS NULL
+                   CAST(NULL AS NUMERIC), p.content, p.created_at, COALESCE(p.spoiler, FALSE) FROM comments p WHERE p.parent_id IS NULL
         )
         SELECT e.kind, e.id, u.uid, u.display_name, u.photo_url, e.tmdb_id, e.type, e.title, e.poster_path, e.score, e.note, e.happened_at,
                (SELECT COUNT(*) FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id),
                (SELECT COUNT(*) FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id AND l.user_id = ?),
-               (SELECT COUNT(*) FROM comments r WHERE e.kind = 'commented' AND r.parent_id = e.id)
+               (SELECT COUNT(*) FROM comments r WHERE e.kind = 'commented' AND r.parent_id = e.id AND {_not_blocked("r.user_id")}), e.spoiler
         FROM events e JOIN users u ON u.uid = e.user_id
-        WHERE e.happened_at IS NOT NULL AND {where}
+        WHERE e.happened_at IS NOT NULL AND {_not_blocked("e.user_id")} AND {where}
         ORDER BY e.happened_at DESC, e.id DESC LIMIT ?;
-    """, (viewer, *params, limit), fetch=True)
+    """, (*[viewer] * 5, *params, limit), fetch=True)
     keys = ("kind", "id", "uid", "display_name", "photo_url", "tmdb_id", "type", "title", "poster_path", "score", "text", "at",
-            "likes", "liked", "replies")
+            "likes", "liked", "replies", "spoiler")
     events = [dict(zip(keys, r)) for r in rows]
     for e in events:
         e["score"] = clean_float(e["score"])
         e["at"] = utc_for_api(e["at"])
-        e["liked"] = bool(e["liked"])
+        e["liked"], e["spoiler"] = bool(e["liked"]), bool(e["spoiler"])
     return events

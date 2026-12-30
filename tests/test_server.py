@@ -158,11 +158,13 @@ class SignInTest(ServerTestCase):
             "/api/watchlist?user_id=ann", "/api/user/profile?uid=ann", "/api/users/search", "/api/connections?user_id=ann",
             "/api/ratings?tmdb_id=1", "/api/comments?tmdb_id=1", "/api/reminders?user_id=ann",
             "/api/user/activity?user_id=ann", "/api/upcoming", "/api/for-you", "/api/feed",
-            "/api/notifications", "/api/push/key", "/api/posts?tmdb_id=1&type=tv")]
+            "/api/notifications", "/api/push/key", "/api/posts?tmdb_id=1&type=tv", "/api/requests", "/api/blocks", "/api/invite",
+            "/api/watched", "/api/episodes?tmdb_id=1", "/api/keep-watching", "/api/together?tmdb_id=1&type=tv", "/api/pick")]
         calls += [("POST", p) for p in (
             "/api/user/sync", "/api/user/settings", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
             "/api/notifications/read", "/api/like", "/api/watchlist", "/api/watchlist/remove",
-            "/api/connections", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
+            "/api/connections", "/api/block", "/api/report", "/api/invite/accept", "/api/account/delete", "/api/watched", "/api/episodes",
+            "/api/together", "/api/ratings", "/api/comments", "/api/ratings/delete", "/api/comments/delete",
             "/api/reminders", "/api/reminders/update", "/api/reminders/delete", "/api/logout", "/api/recovery-code")]
         calls += [("DELETE", p + "?user_id=ann&tmdb_id=1&rating_id=1&comment_id=1&reminder_id=1") for p in (
             "/api/watchlist", "/api/ratings", "/api/comments", "/api/reminders")]
@@ -227,11 +229,11 @@ class ProfilePageTest(ServerTestCase):
         self.assertEqual((page["user"]["uid"], page["is_me"]), ("bob", True))
 
     def test_a_private_profile_shows_only_a_name_until_you_are_friends(self):
-        self.call("POST", "/api/connections", {"receiver_id": "cat", "action": "request"}, "bob")
+        self.befriend("bob", "cat")
         db.update_user_settings("bob", is_public=False)
         page = self.page("bob")[1]
         self.assertTrue(page["private"])
-        self.assertEqual(set(page), {"user", "is_me", "is_friend", "private"})
+        self.assertEqual(set(page), {"user", "is_me", "is_friend", "private", "state"})
         self.assertEqual(set(page["user"]), {"uid", "display_name", "photo_url"})
         page = self.page("bob", "cat")[1]
         self.assertEqual((page["is_friend"], page["friends"], len(page["posts"])), (True, 1, 1))
@@ -257,7 +259,7 @@ class IsolationTest(ServerTestCase):
         self.assertEqual(db.get_user_reminders("ann"), [])
         self.assertFalse(db.are_connected("ann", "cat"))
         self.assertEqual(len(db.load_watchlist("bob")), 1)
-        self.assertTrue(db.are_connected("bob", "cat"))
+        self.assertEqual(db.connection_state("bob", "cat"), "sent")
 
     def test_nobody_can_delete_someone_elses_things(self):
         db.add_to_watchlist({"tmdb_id": 5, "title": "X"}, "ann")
@@ -285,7 +287,7 @@ class IsolationTest(ServerTestCase):
         self.assertEqual(self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")[0], 403)
 
     def test_responses_never_hold_another_users_email_or_device(self):
-        db.manage_connection("ann", "bob", "request")
+        self.befriend("ann", "bob")
         db.add_rating("ann", 5, 4, "good")
         db.add_comment("ann", 5, "hello", target_user_id="bob")
         secret = db.get_subscriptions("ann")[0]["endpoint"]
@@ -453,7 +455,7 @@ class FeedTest(ServerTestCase):
             db.add_to_watchlist({"tmdb_id": i, "type": "movie", "title": f"T{i}"}, user)
 
     def test_shows_friends_only_and_groups_saves(self):
-        self.call("POST", "/api/connections", {"receiver_id": "bob"}, "ann")
+        self.befriend("ann", "bob")
         self.save("bob", 1, 2, 3)
         self.save("cat", 9)
         self.save("ann", 8)
@@ -465,7 +467,7 @@ class FeedTest(ServerTestCase):
 
     def test_ratings_and_comments_carry_a_title_but_no_private_fields(self):
         self.tmdb.return_value = {"title": "Heat", "poster_path": "/h.jpg"}
-        self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")
+        self.befriend("bob", "ann")
         db.add_rating("bob", 5001, 4, "Great")
         db.add_comment("bob", 5001, "Again?")
         feed = self.call("GET", "/api/feed", user="ann")[1]
@@ -478,7 +480,7 @@ class PostTest(ServerTestCase):
     def setUp(self):
         super().setUp()
         self.tmdb.side_effect = lambda path, **k: {"title": "Mirror"} if path.startswith("movie/") else {"name": "Breaking Bad"}
-        self.call("POST", "/api/connections", {"receiver_id": "ann"}, "bob")
+        self.befriend("bob", "ann")
         self.send.reset_mock()
 
     def feed(self, user):
