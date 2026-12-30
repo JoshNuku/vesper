@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-os.environ.pop("DATABASE_URL", None)
+os.environ["DATABASE_URL"] = ""  # set but empty, so a .env file can't point the tests at a real database
 os.environ.pop("SEND_TEST", None)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 

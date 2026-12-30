@@ -109,7 +109,7 @@
 
     <!-- Shared Application Header -->
     <header class="app-header">
-      <button type="button" class="icon-btn header-back" onclick="leaveDetails()" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+      <button type="button" class="icon-btn header-back" onclick="goBack()" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
       <div class="header-brand" onclick="switchTab('home')" role="button" tabindex="0" style="cursor: pointer;">
         <svg class="logo-mark" viewBox="0 0 100 74" aria-hidden="true"><use href="#logo"/></svg>
         <h1 class="app-title">Vesper</h1>
@@ -163,8 +163,8 @@
         </button>
         <div id="authContainer">
           <!-- Clean Profile Pill (Avatar + User Name) -->
-          <div id="userProfileBadge" class="user-profile-pill" role="button" aria-label="Account and settings" tabindex="0" style="display:none;" onclick="openSettings()"
-            title="Account & Settings">
+          <div id="userProfileBadge" class="user-profile-pill" role="button" aria-label="Your profile" tabindex="0" style="display:none;" onclick="openProfile()"
+            title="Your profile">
             <img id="userAvatar" class="user-avatar-img" src="/images/avatars/person.svg" alt="" referrerpolicy="no-referrer">
             <span id="userName" class="user-display-name">User</span>
             <svg class="pill-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -275,19 +275,23 @@
           </div>
           <div id="userSearchResults" class="user-list"></div>
         </section>
-        <section id="friendList" class="home-section" hidden>
-          <h2 id="friendWatchlistTitle"></h2>
-          <div id="friendWatchlistGrid" class="media-grid"></div>
-        </section>
       </div>
     </div>
 
     <!-- Dedicated Media Details Full Page View -->
     <div id="detailsPage" class="page-view" style="display: none;">
       <div class="details-nav-bar">
-        <button type="button" class="icon-btn" onclick="leaveDetails()" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+        <button type="button" class="icon-btn" onclick="goBack()" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
       </div>
       <div id="detailsPageContent"></div>
+    </div>
+
+    <!-- A person's profile -->
+    <div id="profilePage" class="page-view" style="display: none;">
+      <div class="details-nav-bar">
+        <button type="button" class="icon-btn" onclick="goBack()" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+      </div>
+      <div id="profileContent"></div>
     </div>
 
   </div>
@@ -376,7 +380,7 @@
         <div data-push="always"></div>
         <label class="setting-row">
           <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>
-          <span class="setting-text"><strong>Let people find me</strong><small>When off, only friends see your list</small></span>
+          <span class="setting-text"><strong>Let people find me</strong><small>When off, only friends see your profile</small></span>
           <span class="switch-control"><input type="checkbox" role="switch" id="welcomePublicToggle"><span class="switch-slider"></span></span>
         </label>
       </div>
@@ -411,7 +415,7 @@
         <div data-push="settings"></div>
         <label class="setting-row">
           <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>
-          <span class="setting-text"><strong>Let people find me</strong><small>When off, only friends see your list</small></span>
+          <span class="setting-text"><strong>Let people find me</strong><small>When off, only friends see your profile</small></span>
           <span class="switch-control"><input type="checkbox" role="switch" id="publicProfileToggle" onchange="changePublic(this)"><span class="switch-slider"></span></span>
         </label>
         <label class="setting-row">

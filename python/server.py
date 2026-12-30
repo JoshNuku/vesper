@@ -490,6 +490,22 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def remove_comment(self, me, q):
         return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
 
+    def profile_page(self, me, q):
+        uid = q.get('uid') or me['uid']
+        user = get_user(uid)
+        if not user:
+            raise HttpError(404, "User not found.")
+        page = {"user": {k: user[k] for k in ('uid', 'display_name', 'photo_url')},
+                "is_me": uid == me['uid'], "is_friend": are_connected(me['uid'], uid)}
+        if not can_view_watchlist(me['uid'], uid):
+            return {**page, "private": True}
+        return {
+            **page, "joined": str(user['created_at'])[:10], "friends": len(get_user_connections(uid)),
+            "posts": self._with_titles(feed.group(get_events(me['uid'], by=uid), limit=80)),
+            "likes": self._with_titles(feed.group(get_events(me['uid'], liked_by=uid), limit=80)),
+            "films": load_watchlist(uid),
+        }
+
     def friends_feed(self, me, q):
         muted = (get_user(me['uid']) or {}).get('mute_bot')
         events = get_events(me['uid'], also=None if muted else bot.UID)
@@ -577,6 +593,7 @@ GET_ROUTES = {
     '/api/users/search': (CustomHandler.find_users, False),
     '/api/connections': (CustomHandler.connections, False),
     '/api/watchlist': (CustomHandler.watchlist, False),
+    '/api/profile': (CustomHandler.profile_page, False),
     '/api/feed': (CustomHandler.friends_feed, False),
     '/api/posts': (CustomHandler.title_posts, False),
     '/api/notifications': (CustomHandler.inbox, False),

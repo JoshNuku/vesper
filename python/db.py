@@ -1262,10 +1262,15 @@ def set_like(user_id, kind, post_id, on):
     else:
         _query("DELETE FROM likes WHERE user_id = ? AND kind = ? AND post_id = ?;", (user_id, kind, post_id))
 
-def get_events(viewer, title=None, limit=80, also=None):
+def get_events(viewer, title=None, limit=80, also=None, by=None, liked_by=None):
     """Posts newest first. With no title: what the viewer and their friends posted
-    and what friends saved, plus one more account if given. With (tmdb_id, type): everyone's posts about that title."""
-    if title:
+    and what friends saved, plus one more account if given. With (tmdb_id, type): everyone's posts about that title.
+    by and liked_by give one person's posts, or the posts they liked."""
+    if by:
+        where, params = "e.kind <> 'saved' AND e.user_id = ?", (by,)
+    elif liked_by:
+        where, params = "EXISTS (SELECT 1 FROM likes l WHERE l.kind = e.kind AND l.post_id = e.id AND l.user_id = ?)", (liked_by,)
+    elif title:
         where, params = "e.kind <> 'saved' AND e.tmdb_id = ? AND (e.type = ? OR e.type IS NULL)", tuple(title)
     else:
         where = """((e.kind <> 'saved' AND e.user_id IN (?, ?)) OR e.user_id IN (

@@ -33,6 +33,7 @@ window.onload = () => {
   } else {
     showLandingPage();
   }
+  if (pageNow()) history.replaceState(null, ''); // a reload starts from the tabs
   setSignIn(signInToken, () => {
     endSession();
     showNotice('Please sign in again.');
@@ -86,7 +87,7 @@ async function startSession() {
     openPlace(linkedPlace);
     linkedPlace = null;
     history.replaceState(history.state, '', location.pathname);
-  } else if (!detailsOpen()) { // they may have opened a title while this loaded
+  } else if (!detailsOpen() && !profileOpen()) { // they may have opened a title while this loaded
     enterAppDirectly(activeTab);
   }
   if (!currentUser.onboarded) openWelcome();
@@ -142,11 +143,12 @@ function endSession() {
   listState = 'loading';
   activityReady = false;
   // Nothing of theirs may be left for the next person to sign in here
-  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'userSearchResults', 'friendWatchlistGrid', 'detailsPageContent']
+  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'userSearchResults', 'profileContent', 'detailsPageContent']
     .forEach(id => { document.getElementById(id).innerHTML = ''; });
-  document.getElementById('friendList').hidden = true;
   currentDetailsContext = null;
-  closeDetailsPage();
+  shownProfile = null;
+  profileData = null;
+  closePages();
   activeTab = 'home';
   showUnread();
   localStorage.removeItem('vesper_token');
@@ -506,38 +508,53 @@ function switchTab(tabName) {
   document.getElementById(button).classList.add('active');
   load();
 
-  closeDetailsPage();
+  closePages();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 let scrollBeforeDetails = 0;
 
-function closeDetailsPage() {
-  document.getElementById('detailsPage').style.display = 'none';
-  document.querySelector('.main-content-wrapper').style.display = 'block';
+/* Titles and profiles are pages on top of the tabs. Each is an entry in the
+   browser's history, so Back returns to the page before, at the same place. */
+function showPage(name) {
+  document.getElementById('detailsPage').style.display = name === 'title' ? 'block' : 'none';
+  document.getElementById('profilePage').style.display = name === 'profile' ? 'block' : 'none';
+  document.querySelector('.main-content-wrapper').style.display = name ? 'none' : 'block';
 }
 
-function openDetailsView() {
-  const page = document.getElementById('detailsPage');
-  if (page.style.display === 'none') {
-    scrollBeforeDetails = window.scrollY;
-    // So the phone's Back button returns to the list instead of leaving the app
-    if (!(history.state && history.state.details)) history.pushState({ details: true }, '');
+const pageNow = () => (history.state && history.state.page) || null;
+
+function openPage(page) {
+  const now = pageNow();
+  const same = now && now.name === page.name && now.id === page.id;
+  if (!same) {
+    history.replaceState({ ...history.state, scroll: window.scrollY }, '');
+    history.pushState({ page }, '');
   }
-  document.querySelector('.main-content-wrapper').style.display = 'none';
-  page.style.display = 'block';
-  window.scrollTo(0, 0);
+  showPage(page.name);
+  if (!same) window.scrollTo(0, 0);
 }
 
-function leaveDetails() {
-  if (history.state && history.state.details) history.back();
-  else closeDetailsPage();
+function closePages() {
+  if (pageNow()) history.replaceState(null, '');
+  showPage(null);
 }
 
-window.addEventListener('popstate', () => {
-  if (document.getElementById('detailsPage').style.display === 'none') return;
-  closeDetailsPage();
-  window.scrollTo(0, scrollBeforeDetails);
+function goBack() {
+  if (pageNow()) history.back();
+  else showPage(null);
+}
+
+window.addEventListener('popstate', async ({ state }) => {
+  if (!currentUser) return;
+  const page = pageNow();
+  showPage(page && page.name);
+  if (page && page.name === 'title' && !(currentDetailsContext && currentDetailsContext.id === page.id && currentDetailsContext.mediaType === page.type)) {
+    await openDetailsPage(page.id, page.type);
+  } else if (page && page.name === 'profile' && shownProfile !== page.id) {
+    await openProfile(page.id);
+  }
+  window.scrollTo(0, (state && state.scroll) || 0);
 });
 
 /* ==========================================================================
@@ -997,7 +1014,7 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
   const pageContent = document.getElementById('detailsPageContent');
   const redrawing = detailsOpen() && currentDetailsContext && currentDetailsContext.id === Number(id) && currentDetailsContext.mediaType === mediaType;
   const run = ++detailsRun;
-  openDetailsView();
+  openPage({ name: 'title', id: Number(id), type: mediaType });
   if (!redrawing) showLoading(pageContent, 'title', 1);
 
   let details = localItem || {};
@@ -1027,7 +1044,7 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
     pageContent.innerHTML = `
       <div class="empty-state" style="padding:2rem;">
         <p style="color:var(--g-red);">Error loading media details. (${escapeHtml(err.message)})</p>
-        <button class="g-btn g-btn-secondary" ${actionAttrs('leaveDetails')} style="margin-top:1rem;">Back</button>
+        <button class="g-btn g-btn-secondary" ${actionAttrs('goBack')} style="margin-top:1rem;">Back</button>
       </div>
     `;
   }
@@ -1277,17 +1294,14 @@ const ICONS = {
 };
 const icon = (name) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
-function personAction(uid, name) {
-  if (uid === 'vesper') return actionAttrs('aboutBot');
-  return currentUser && uid === currentUser.uid
-    ? actionAttrs('openPlace', { tab: 'watchlist' })
-    : actionAttrs('openFriend', uid, name);
+function personAction(uid, tab = 'posts') {
+  return uid === 'vesper' ? actionAttrs('aboutBot') : actionAttrs('openProfile', uid, tab);
 }
 
 function postCard(entry, { onTitlePage = false } = {}) {
   const { user, titles, kind, id } = entry;
   const name = user.display_name || 'Someone';
-  const person = personAction(user.uid, name);
+  const person = personAction(user.uid);
   const mine = currentUser && user.uid === currentUser.uid;
   const [first] = titles;
   const saved = kind === 'saved';
@@ -1301,12 +1315,12 @@ function postCard(entry, { onTitlePage = false } = {}) {
 
   return `
     <article class="post">
-      <button type="button" class="post-avatar" ${person} aria-label="${user.bot ? 'About the Vesper bot' : `${escapeHtml(name)}'s list`}"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
+      <button type="button" class="post-avatar" ${person} aria-label="${user.bot ? 'About the Vesper bot' : `${escapeHtml(name)}'s profile`}"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
       <div class="post-main">
         <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${user.bot ? '<span class="bot-label">Bot</span>' : ''}${saved ? `<span>saved ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
         ${entry.score ? `<p class="post-stars" role="img" aria-label="${escapeHtml(entry.score)} out of 5 stars">${renderStarRating(entry.score)}</p>` : ''}
         ${entry.text ? `<p class="post-text">${escapeHtml(entry.text)}</p>` : ''}
-        ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, person) : postTitle(first)}
+        ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, personAction(user.uid, 'films')) : postTitle(first)}
         ${actions ? `<div class="post-actions">${actions}</div>` : ''}
         <div class="post-thread" hidden></div>
       </div>
@@ -1419,6 +1433,7 @@ const detailsOpen = () => document.getElementById('detailsPage').style.display !
 /* Redraw whichever lists of posts are on screen. */
 async function postsChanged() {
   if (detailsOpen()) loadTitlePosts();
+  redrawProfile();
   loadFeed();
   await loadUserActivity();
   if (currentWatchlistView === 'activity') renderActivity();
@@ -1672,13 +1687,13 @@ async function loadSocialData() {
   await searchPublicUsers();
 }
 
-/* Tap the person to see their list; the icon adds or removes them. */
+/* Tap the person to see their profile; the icon adds or removes them. */
 function personRow(user, isFriend) {
   const name = escapeHtml(user.display_name);
   const label = isFriend ? `Remove ${name}` : `Add ${name}`;
   return `
     <div class="person-row">
-      <button type="button" class="person-open" ${actionAttrs('viewFriendWishlist', user.uid, user.display_name)}>
+      <button type="button" class="person-open" ${actionAttrs('openProfile', user.uid)}>
         <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
         <span>${name}</span>
       </button>
@@ -1749,7 +1764,7 @@ async function connectUser(receiverUid) {
       body: JSON.stringify({ receiver_id: receiverUid, action: 'request' })
     });
     if (res.ok) {
-      await loadSocialData();
+      await Promise.all([loadSocialData(), redrawProfile()]);
     }
   } catch (e) {
     showError('Failed to connect: ' + e.message);
@@ -1766,49 +1781,116 @@ async function disconnectUser(targetUid, name) {
       body: JSON.stringify({ receiver_id: targetUid, action: 'remove' })
     });
     if (res.ok) {
-      await loadSocialData();
+      await Promise.all([loadSocialData(), redrawProfile()]);
     }
   } catch (e) {
     showError('Failed to disconnect: ' + e.message);
   }
 }
 
-async function openFriend(uid, name) {
-  switchTab('social');
-  await viewFriendWishlist(uid, name);
-}
+/* A person's own page: what they posted, liked and saved. */
+let shownProfile = null; // whose page is drawn, or null while it loads
+let profileRun = 0;
 
-async function viewFriendWishlist(uid, name) {
-  document.getElementById('friendList').hidden = false;
-  const titleEl = document.getElementById('friendWatchlistTitle');
-  const gridEl = document.getElementById('friendWatchlistGrid');
+const profileOpen = () => document.getElementById('profilePage').style.display !== 'none';
 
-  if (titleEl) titleEl.innerText = `${name}'s watchlist`;
-  gridEl.dataset.uid = uid;
-  showLoading(gridEl, 'card', 4);
-  titleEl.scrollIntoView();
-
+async function openProfile(uid = currentUser && currentUser.uid, tab = 'posts') {
+  if (!requireAuth('Please sign in to see profiles.')) return;
+  const box = document.getElementById('profileContent');
+  const redrawing = profileOpen() && shownProfile === uid;
+  const run = ++profileRun;
+  openPage({ name: 'profile', id: uid });
+  if (!redrawing) {
+    shownProfile = null;
+    showLoading(box, 'profile', 1);
+  }
   try {
-    const res = await apiFetch(`/api/watchlist?user_id=${encodeURIComponent(uid)}`);
+    const res = await apiFetch(`/api/profile?uid=${encodeURIComponent(uid)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const items = await res.json();
-    if (gridEl.dataset.uid !== uid) return;
-
-    if (items.length === 0) {
-      gridEl.innerHTML = `<div class="empty-state"><p>${escapeHtml(name)}'s watchlist is currently empty.</p></div>`;
-      return;
-    }
-
-    gridEl.innerHTML = '';
-    items.forEach(item => {
-      const card = createMediaCard(item, { friendUid: uid });
-      gridEl.appendChild(card);
-    });
+    const profile = await res.json();
+    if (run !== profileRun) return;
+    drawProfile(profile, tab);
+    shownProfile = uid;
   } catch (e) {
-    if (gridEl.dataset.uid !== uid) return;
-    gridEl.innerHTML = `<div class="empty-state"><p>Couldn't open this list. They may only share it with friends.</p></div>`;
+    console.error('Loading a profile failed:', e);
+    if (run !== profileRun) return;
+    if (redrawing) return showError("Couldn't refresh this page. Check your connection and try again.");
+    box.innerHTML = `<div class="empty-state"><p>Couldn't load this page. Check your connection and try again.</p>
+      <button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openProfile', uid, tab)}>Try again</button></div>`;
   }
 }
+
+function drawProfile(profile, tab) {
+  const { user } = profile;
+  const name = user.display_name || 'Someone';
+  const button = profile.is_me
+    ? `<button type="button" class="g-btn g-btn-secondary" onclick="openSettings()">Settings</button>`
+    : profile.is_friend
+      ? `<button type="button" class="g-btn g-btn-secondary" ${actionAttrs('disconnectUser', user.uid, name)}>Friends</button>`
+      : profile.private ? '' : `<button type="button" class="g-btn" ${actionAttrs('connectUser', user.uid)}>${rowIcon('person-add')}Add friend</button>`;
+  const joined = profile.joined ? new Date(`${profile.joined}T12:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : '';
+  const box = document.getElementById('profileContent');
+  box.innerHTML = `
+    <div class="profile-head">
+      <img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer">
+      ${button}
+    </div>
+    <h2 class="profile-name">${escapeHtml(name)}</h2>
+    ${profile.private
+      ? `<p class="quiet">Only friends can see what ${escapeHtml(name)} posts and saves.</p>`
+      : `<p class="profile-facts"><span><strong>${Number(profile.friends)}</strong> ${profile.friends === 1 ? 'friend' : 'friends'}</span><span>Joined ${escapeHtml(joined)}</span></p>
+        <div class="profile-tabs" role="tablist">
+          ${['posts', 'likes', 'films'].map(key => `<button type="button" role="tab" id="profileTab-${key}" aria-controls="profileList" ${actionAttrs('showProfileTab', key)}>${{ posts: 'Posts', likes: 'Likes', films: 'Watchlist' }[key]}</button>`).join('')}
+        </div>
+        <div id="profileList" role="tabpanel"></div>`}`;
+  profileData = profile;
+  if (!profile.private) showProfileTab(tab);
+}
+
+let profileData = null;
+
+function showProfileTab(tab) {
+  const { is_me: mine, user } = profileData;
+  document.querySelectorAll('.profile-tabs button').forEach(button => {
+    const on = button.id === `profileTab-${tab}`;
+    button.setAttribute('aria-selected', on);
+    button.tabIndex = on ? 0 : -1;
+  });
+  const list = document.getElementById('profileList');
+  list.setAttribute('aria-labelledby', `profileTab-${tab}`);
+  list.className = tab === 'films' ? 'media-grid' : '';
+  const items = profileData[tab];
+  if (!items.length) {
+    const none = {
+      posts: mine ? "You haven't posted yet." : 'No posts yet.',
+      likes: mine ? 'Posts you like will show here.' : 'No likes yet.',
+      films: mine ? 'Films and shows you save will show here.' : 'Nothing saved yet.'
+    };
+    list.className = '';
+    list.innerHTML = `<p class="quiet profile-none">${none[tab]}</p>`;
+  } else if (tab === 'films') {
+    list.replaceChildren(...items.map(item => createMediaCard(item, mine ? {} : { friendUid: user.uid })));
+  } else {
+    list.innerHTML = items.map(entry => postCard(entry)).join('');
+  }
+  updateSaveButtons();
+}
+
+/* After a change elsewhere: draw the open profile again, on the same tab. */
+function redrawProfile() {
+  if (!profileOpen() || !shownProfile) return;
+  const on = document.querySelector('.profile-tabs [aria-selected="true"]');
+  return openProfile(shownProfile, on ? on.id.replace('profileTab-', '') : 'posts');
+}
+
+// Arrow keys move between the tabs, as in other tab lists
+document.addEventListener('keydown', e => {
+  if (!e.target.closest('.profile-tabs') || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const tabs = [...document.querySelectorAll('.profile-tabs button')];
+  const next = tabs[(tabs.indexOf(e.target) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  next.click();
+  next.focus();
+});
 
 /* ==========================================================================
    Home
@@ -1866,7 +1948,7 @@ async function loadSuggestions() {
 
 /* Buttons built with actionAttrs(). Only functions listed here can be called. */
 const ACTIONS = {
-  openPlace, openDetailsPage, leaveDetails, openFriend, viewFriendWishlist, connectUser, disconnectUser,
+  openPlace, openDetailsPage, goBack, openProfile, showProfileTab, connectUser, disconnectUser,
   pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect, aboutBot
 };
@@ -1978,6 +2060,7 @@ async function refreshScreen() {
     if (currentDetailsContext) await loadTitlePosts();
     return;
   }
+  if (profileOpen()) return redrawProfile();
   const category = document.querySelector('#searchTab .discover-pill.active');
   await {
     home: async () => { await loadWatchlist(); renderUpcoming(); await loadFeed(); },

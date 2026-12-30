@@ -200,6 +200,46 @@ class SignInTest(ServerTestCase):
         self.assertEqual(self.call("GET", "/api/upcoming", user="ann")[1][0]["date"], day(9))
 
 
+class ProfilePageTest(ServerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.call("POST", "/api/watchlist", {"item": {"tmdb_id": 1, "title": "Dune", "type": "movie"}}, "bob")
+        self.call("POST", "/api/comments", {"tmdb_id": 1, "media_type": "movie", "content": "from bob"}, "bob")
+        self.call("POST", "/api/comments", {"tmdb_id": 1, "media_type": "movie", "content": "from cat"}, "cat")
+        post = [p for p in self.call("GET", "/api/posts?tmdb_id=1&type=movie", user="ann")[1] if p["text"] == "from cat"][0]
+        self.call("POST", "/api/like", {"kind": "commented", "id": post["id"], "on": True}, "bob")
+
+    def page(self, uid, viewer="ann"):
+        return self.call("GET", f"/api/profile?uid={uid}", user=viewer)
+
+    def test_a_profile_has_posts_likes_and_films(self):
+        status, page = self.page("bob")
+        self.assertEqual(status, 200)
+        self.assertEqual((page["user"]["display_name"], page["friends"], page["is_friend"], page["is_me"]), ("bob", 0, False, False))
+        self.assertEqual([p["text"] for p in page["posts"]], ["from bob"])
+        self.assertEqual([(p["text"], p["user"]["display_name"]) for p in page["likes"]], [("from cat", "cat")])
+        self.assertEqual([f["title"] for f in page["films"]], ["Dune"])
+        self.assertNotIn("example.test", json.dumps(page))
+
+    def test_mine_is_the_default(self):
+        page = self.call("GET", "/api/profile", user="bob")[1]
+        self.assertEqual((page["user"]["uid"], page["is_me"]), ("bob", True))
+
+    def test_a_private_profile_shows_only_a_name_until_you_are_friends(self):
+        self.call("POST", "/api/connections", {"receiver_id": "cat", "action": "request"}, "bob")
+        db.update_user_settings("bob", is_public=False)
+        page = self.page("bob")[1]
+        self.assertTrue(page["private"])
+        self.assertEqual(set(page), {"user", "is_me", "is_friend", "private"})
+        self.assertEqual(set(page["user"]), {"uid", "display_name", "photo_url"})
+        page = self.page("bob", "cat")[1]
+        self.assertEqual((page["is_friend"], page["friends"], len(page["posts"])), (True, 1, 1))
+
+    def test_nobody_there(self):
+        self.assertEqual(self.page("nobody")[0], 404)
+        self.assertEqual(self.call("GET", "/api/profile?uid=bob")[0], 401)
+
+
 class IsolationTest(ServerTestCase):
     def test_nobody_can_act_as_someone_else(self):
         as_ann = {"user_id": "ann", "uid": "ann", "requester_id": "ann"}

@@ -3,8 +3,10 @@
     python python/remove_google_accounts.py            lists them, changes nothing
     python python/remove_google_accounts.py --delete   deletes them for good
 
-Uses the database in DATABASE_URL, or the local file if that isn't set.
+Uses the database in .env.local (a DATABASE_URL= line), then the DATABASE_URL
+setting, then the local file. The app never reads .env.local.
 """
+import os
 import sys
 
 from db import _sql, get_connection, get_db_url
@@ -25,6 +27,16 @@ def delete_all(cursor):
     run("DELETE FROM likes WHERE kind = 'rated' AND post_id NOT IN (SELECT id FROM ratings)")
     run(f"DELETE FROM connections WHERE requester_id IN ({GOOGLE}) OR receiver_id IN ({GOOGLE})")
     run("DELETE FROM users WHERE username_key IS NULL")
+
+
+def use_env_local():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env.local")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8-sig") as f:
+            for line in f:
+                name, _, value = line.strip().partition("=")
+                if name.strip() == "DATABASE_URL" and value.strip():
+                    os.environ["DATABASE_URL"] = value.strip().strip("\"'")
 
 
 def main(args):
@@ -54,4 +66,5 @@ def main(args):
 
 
 if __name__ == "__main__":
+    use_env_local()
     main(sys.argv[1:])

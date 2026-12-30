@@ -2941,10 +2941,6 @@ label.setting-row {
   margin-bottom: 0.5rem;
 }
 
-#friendWatchlistTitle {
-  scroll-margin-top: 5rem;
-}
-
 /* Computer: the header becomes a rail beside the column */
 @media (min-width: 901px) {
   .app-header {
@@ -3123,7 +3119,7 @@ label.setting-row {
   #watchlistTab,
   #inboxTab,
   #socialTab,
-  #detailsPage {
+  .page-view {
     padding-top: 1rem;
   }
 }
@@ -3560,14 +3556,14 @@ a.landing-logo {
   }
 
   /* On a title, the bar's logo gives way to a back arrow */
-  #mainAppView:has(#detailsPage[style*="block"]) .header-back {
+  #mainAppView:has(.page-view[style*="block"]) .header-back {
     display: grid;
     height: 40px;
     margin-left: -0.5rem;
     color: var(--g-text);
   }
 
-  #mainAppView:has(#detailsPage[style*="block"]) .header-brand {
+  #mainAppView:has(.page-view[style*="block"]) .header-brand {
     display: none !important;
   }
 
@@ -4127,4 +4123,79 @@ a.landing-logo {
 .title-poster,
 .post-title img {
   background: var(--g-surface-hover);
+}
+
+/* Profiles */
+#profilePage {
+  max-width: 44rem;
+}
+
+.profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.profile-head img,
+.sk-profile .sk-avatar {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.profile-name {
+  margin-top: 0.75rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.profile-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1rem;
+  margin-top: 0.35rem;
+  color: var(--g-subtext);
+}
+
+.profile-facts strong {
+  color: var(--g-text);
+  font-weight: 600;
+}
+
+.profile-tabs {
+  display: flex;
+  margin-top: 1.25rem;
+  border-bottom: 1px solid var(--g-border);
+}
+
+.profile-tabs button {
+  flex: 1;
+  min-height: 48px;
+  border: 0;
+  background: none;
+  color: var(--g-subtext);
+  font-size: 1rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.profile-tabs button:hover {
+  color: var(--g-text);
+}
+
+.profile-tabs [aria-selected="true"] {
+  color: var(--g-text);
+  font-weight: 600;
+  box-shadow: inset 0 -3px #f59e0b;
+}
+
+#profileList.media-grid {
+  padding-top: 1.25rem;
+}
+
+.profile-none {
+  padding: 1.5rem 0;
 }

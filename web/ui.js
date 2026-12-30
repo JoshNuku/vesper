@@ -110,6 +110,7 @@ const SHAPES = {
   person: `<div class="sk-person" aria-hidden="true"><i class="sk sk-avatar"></i>${bar(40)}</div>`,
   alert: `<div class="sk-alert" aria-hidden="true">${bar(55)}${bar(85)}</div>`,
   film: `<li aria-hidden="true"><i class="sk sk-poster"></i>${bar(50)}${bar(80)}</li>`,
+  profile: `<div class="sk-profile" aria-hidden="true"><i class="sk sk-avatar"></i>${bar(40)}${bar(55)}<i class="sk sk-title"></i><i class="sk sk-title"></i></div>`,
   title: `<div aria-hidden="true"><div class="title-top"><i class="sk title-poster"></i><div class="sk-grow">${bar(85)}${bar(55)}${bar(65)}</div></div>
     <div class="title-actions sk-actions"><i class="sk"></i><i class="sk"></i></div>${bar(100)}${bar(95)}${bar(60)}</div>`
 };
