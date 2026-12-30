@@ -1150,7 +1150,8 @@ function renderDetailsPage(details, id, mediaType) {
       <button type="button" class="title-action" ${actionAttrs('shareTitle')}>${rowIcon('share')}Share</button>
     </div>
     ${reminder ? reminderLine(reminder, id, title, mediaType, details.poster_path || '') : ''}
-    ${details.overview ? `<p class="title-overview">${escapeHtml(details.overview)}</p>` : ''}
+    ${details.overview ? `<p id="titleOverview" class="title-overview">${escapeHtml(details.overview)}</p>
+      <button type="button" id="overviewMore" class="link-btn" ${actionAttrs('showOverview')} hidden>More</button>` : ''}
     <div id="togetherBox"></div>
     ${episodesSection(details, mediaType)}
     <details id="watchSection" class="more-details watch-section"></details>
@@ -1171,6 +1172,8 @@ function renderDetailsPage(details, id, mediaType) {
   loadTitlePosts();
   episodesSeen = [];
   watchSeasons();
+  const overview = document.getElementById('titleOverview');
+  if (overview) document.getElementById('overviewMore').hidden = overview.scrollHeight <= overview.clientHeight + 2;
   if (mediaType === 'tv') loadEpisodes(id).catch(e => console.warn('Could not load episodes:', e));
   loadTogether(brief).catch(e => console.warn('Could not load friends:', e));
 }
@@ -2020,11 +2023,17 @@ async function loadSuggestions() {
 }
 
 /* Buttons built with actionAttrs(). Only functions listed here can be called. */
+/* A long description is cut short on a phone until they ask for the rest. */
+function showOverview() {
+  document.getElementById('titleOverview').classList.add('is-open');
+  this.hidden = true;
+}
+
 const ACTIONS = {
   openPlace, openDetailsPage, goBack, openProfile, showProfileTab, connectUser, disconnectUser,
   pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
   toggleWatched, showSpoiler, tickSeason, setEpisodes, acceptFriend, dropRequest, openMenu, chooseReport, sendReport, blockPerson, unblockPerson,
-  settleReport, closeAccount, shareTitle, openTogether, planTogether, openPick, nextPick, openPicked, askPicked,
+  showOverview, settleReport, closeAccount, shareTitle, openTogether, planTogether, openPick, nextPick, openPicked, askPicked,
   openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect, aboutBot
 };
 

@@ -134,6 +134,16 @@ async function unblockPerson(uid, name) {
   if (this.closest('#pane')) openBlocked();
 }
 
+/* The rarely needed half of Settings. */
+function openAccount() {
+  closeSettings();
+  openPane('Account', [
+    menuRow('key', 'New recovery code', `onclick="closePane(); openAuth('code')"`),
+    menuRow('block', 'Blocked people', 'onclick="openBlocked()"'),
+    menuRow('trash', 'Delete my account', `onclick="closePane(); openAuth('leave')"`)
+  ].join(''));
+}
+
 async function openBlocked() {
   closeSettings();
   openPane('Blocked people', skeleton('person', 2));

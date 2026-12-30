@@ -4480,3 +4480,33 @@ span.person-open {
 #adminPage .search-box {
   margin-bottom: 0.75rem;
 }
+
+/* Less to scroll past on a phone */
+@media (max-width: 900px) {
+  .title-overview {
+    margin-bottom: 0.75rem;
+  }
+
+  .title-overview:not(.is-open) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+
+  #overviewMore {
+    margin-top: -0.75rem;
+  }
+
+  .keep-watching .upcoming-item img,
+  .keep-watching .upcoming-no-poster {
+    flex-basis: 56px;
+    width: 56px;
+    height: 84px;
+  }
+}
+
+/* The heading below brings its own space */
+#suggestionsSection {
+  margin-bottom: 0.5rem;
+}

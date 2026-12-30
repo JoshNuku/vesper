@@ -476,25 +476,17 @@
           <span class="setting-text"><strong>Dark mode</strong></span>
           <span class="switch-control"><input type="checkbox" role="switch" id="themeToggle" onchange="toggleTheme()"><span class="switch-slider"></span></span>
         </label>
-        <button type="button" class="setting-row" onclick="closeSettings(); openAuth('code')">
-          <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
-          <span class="setting-text"><strong>New recovery code</strong></span>
-        </button>
         <button type="button" id="adminRow" class="setting-row" onclick="openAdmin()" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg>
           <span class="setting-text"><strong>Admin</strong><small>Reports and who's signed up</small></span>
-        </button>
-        <button type="button" class="setting-row" onclick="openBlocked()">
-          <svg class="icon" aria-hidden="true"><use href="#i-block"/></svg>
-          <span class="setting-text"><strong>Blocked people</strong></span>
         </button>
         <button type="button" id="installRow" class="setting-row" onclick="closeSettings(); openInstall()" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-install"/></svg>
           <span class="setting-text"><strong>Install Vesper</strong></span>
         </button>
-        <button type="button" class="setting-row" onclick="closeSettings(); openAuth('leave')">
-          <svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>
-          <span class="setting-text"><strong>Delete my account</strong></span>
+        <button type="button" class="setting-row" onclick="openAccount()">
+          <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
+          <span class="setting-text"><strong>Account</strong></span>
         </button>
         <nav class="settings-links" aria-label="About Vesper">
           <a href="/about">About</a>
