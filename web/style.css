@@ -346,27 +346,88 @@ input:focus {
   fill: var(--g-subtext);
 }
 
-.loading-box {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 3.5rem 1rem;
-  background: var(--g-surface);
-  border: 1px solid var(--g-border);
-  border-radius: var(--g-radius);
-  color: var(--g-subtext);
+.sk {
+  display: block;
+  border-radius: 10px;
+  background: var(--g-border);
+  /* Waits a moment before showing, so quick loads don't flicker */
+  animation: sk-in 0.2s 0.15s both, sk-pulse 1.5s 0.35s ease-in-out infinite;
 }
 
-.spinner {
-  width: 44px;
+@keyframes sk-in {
+  from { opacity: 0; }
+}
+
+@keyframes sk-pulse {
+  50% { opacity: 0.5; }
+}
+
+.sk-line {
+  height: 0.875rem;
+  margin: 0.3rem 0 0.6rem;
+  border-radius: 7px;
+}
+
+.sk-avatar {
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.sk-title {
+  height: 92px;
+  margin: 0.9rem 0 1rem;
+  border-radius: 14px;
+}
+
+.sk-poster {
+  aspect-ratio: 2 / 3;
+  margin-bottom: 0.75rem;
+}
+
+.sk-person {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-height: 60px;
+}
+
+.sk-alert {
+  padding: 0.9rem 0 0.6rem 1rem;
+  border-bottom: 1px solid var(--g-border);
+}
+
+.sk-grow {
+  flex: 1;
+}
+
+.sk-actions .sk {
+  width: 130px;
   height: 44px;
-  border: 4px solid rgba(138, 180, 248, 0.2);
-  border-top-color: var(--g-blue);
+  border-radius: 22px;
+}
+
+/* A spinner in place of the button's words, at the button's own size */
+[aria-busy="true"] {
+  position: relative;
+  cursor: progress;
+  -webkit-text-fill-color: transparent;
+}
+
+[aria-busy="true"] > .icon {
+  visibility: hidden;
+}
+
+[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 9px) auto auto calc(50% - 9px);
+  width: 18px;
+  height: 18px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
-  margin: 0 auto 1rem auto;
 }
 
 @keyframes spin {
@@ -3960,16 +4021,22 @@ a.landing-logo {
     padding-top: env(safe-area-inset-top, 0px) !important;
   }
 
-  .typing-pane .modal-sheet-handle {
+  #codeModal .modal-sheet-handle {
     display: none !important;
+  }
+
+  .modal-sheet-handle,
+  .modal-header {
+    touch-action: none;
+  }
+
+  /* The app shows behind a sheet that's being pulled away */
+  .typing-pane.is-dragged {
+    background: rgba(0, 0, 0, 0.5) !important;
   }
 
   .typing-pane .modal-body {
     flex: 0 1 auto !important;
-  }
-
-  .typing-pane .modal-header {
-    padding-top: 1rem !important;
   }
 
   .typing-pane .modal-footer {
@@ -4055,4 +4122,9 @@ a.landing-logo {
 .notice button {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.title-poster,
+.post-title img {
+  background: var(--g-surface-hover);
 }

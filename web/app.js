@@ -5,6 +5,8 @@ let activeTab = 'home';
 let upcomingTitles = [];
 let linkedPlace = placeFromUrl('/' + location.search);
 let isOffline = false;
+let listState = 'loading'; // then 'ready' or 'failed'
+let activityReady = false;
 
 const signInToken = () => localStorage.getItem('vesper_token');
 
@@ -27,7 +29,7 @@ window.onload = () => {
   // sign-in; nothing private loads until it does.
   updateAuthUI(Boolean(currentUser));
   if (currentUser) {
-    document.getElementById('landingPage').style.display = 'none';
+    showAppLoading();
   } else {
     showLandingPage();
   }
@@ -49,6 +51,8 @@ function rememberUser(user) {
 }
 
 async function startSession() {
+  // The host sleeps when nobody has been by, so say why it's slow
+  const slow = setTimeout(() => showNotice('Waking Vesper up. This can take up to a minute.'), 6000);
   try {
     const res = await apiFetch('/api/user/sync', {
       method: 'POST',
@@ -71,20 +75,30 @@ async function startSession() {
     showLandingPage();
     showError("Vesper couldn't load your account. Reload the page to try again.");
     return;
+  } finally {
+    clearTimeout(slow);
   }
   updateAuthUI(true);
-  await loadWatchlist();
+  const loading = loadWatchlist(); // the feed doesn't need to wait for this
   if (linkedPlace) {
+    await loading; // a title page shows whether it's saved and any reminder
     enterAppDirectly('home');
     openPlace(linkedPlace);
     linkedPlace = null;
     history.replaceState(history.state, '', location.pathname);
-  } else {
+  } else if (!detailsOpen()) { // they may have opened a title while this loaded
     enterAppDirectly(activeTab);
   }
   if (!currentUser.onboarded) openWelcome();
   loadInbox().catch(e => console.warn('Could not load notifications:', e));
   keepSubscription().catch(e => console.warn('Could not refresh notifications:', e));
+}
+
+/* The app's own frame straight away, with placeholders until the server answers. */
+function showAppLoading() {
+  document.getElementById('landingPage').style.display = 'none';
+  document.getElementById('mainAppView').style.display = 'block';
+  showLoading(document.getElementById('feedList'), 'post', 4, '.post-name');
 }
 
 /* No connection: show the list as it was last time. */
@@ -95,6 +109,8 @@ function openOffline() {
   } catch (e) {
     console.warn('No offline copy:', e);
   }
+  listState = 'ready';
+  activityReady = true;
   updateAuthUI(true);
   enterAppDirectly('watchlist');
   showNotice("You're offline. This is your list from last time.");
@@ -123,6 +139,15 @@ function endSession() {
   userReminders = [];
   userActivityData = { ratings: [], comments: [] };
   inbox = { items: [], unread: 0 };
+  listState = 'loading';
+  activityReady = false;
+  // Nothing of theirs may be left for the next person to sign in here
+  ['feedList', 'inboxList', 'watchlist', 'upcomingList', 'suggestionsRow', 'friendsList', 'userSearchResults', 'friendWatchlistGrid', 'detailsPageContent']
+    .forEach(id => { document.getElementById(id).innerHTML = ''; });
+  document.getElementById('friendList').hidden = true;
+  currentDetailsContext = null;
+  closeDetailsPage();
+  activeTab = 'home';
   showUnread();
   localStorage.removeItem('vesper_token');
   localStorage.removeItem('vesper_current_user');
@@ -205,7 +230,7 @@ async function submitAuth(event) {
     details.country = watchCountry();
   }
   error.textContent = '';
-  button.disabled = true;
+  setBusy(button, true);
   try {
     const send = authMode === 'code' ? apiFetch : fetch;
     const res = await send(AUTH_MODES[authMode][5], {
@@ -219,11 +244,15 @@ async function submitAuth(event) {
       rememberUser(reply.user);
     }
     if (reply.recovery_code) await showRecoveryCode(reply.recovery_code);
-    if (reply.token) await startSession();
+    if (reply.token) {
+      updateAuthUI(true);
+      showAppLoading();
+      await startSession();
+    }
   } catch (e) {
     error.textContent = e instanceof TypeError ? "Couldn't reach Vesper. Check your connection and try again." : e.message;
   } finally {
-    button.disabled = false;
+    setBusy(button, false);
   }
 }
 
@@ -359,6 +388,7 @@ let openingLoaded = false;
 async function loadOpening() {
   if (openingLoaded) return;
   openingLoaded = true;
+  showLoading(document.getElementById('openingList'), 'film', 6);
   const section = document.getElementById('openingSection');
   try {
     const res = await fetch('/api/discover?category=upcoming');
@@ -575,23 +605,33 @@ function filterWatchlistView(viewType) {
 function showWatchlistView() {
   const isActivity = currentWatchlistView === 'activity';
   document.getElementById('watchlistSectionTitle').textContent = isActivity ? 'My activity' : 'My watchlist';
-  document.getElementById('count').hidden = isActivity;
+  if (isActivity) document.getElementById('count').hidden = true;
   if (isActivity) renderActivity();
   else renderWatchlist();
 }
 
 async function loadWatchlist() {
+  if (listState === 'failed') {
+    listState = 'loading';
+    showWatchlistView();
+  }
   try {
     const res = await apiFetch('/api/watchlist');
-    if (res.ok) {
-      watchlist = await res.json();
-      keepOfflineCopy();
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    watchlist = await res.json();
+    keepOfflineCopy();
+    listState = 'ready';
   } catch (e) {
     console.warn("Could not load watchlist from server:", e);
+    if (listState === 'loading') listState = 'failed'; // otherwise keep showing what we have
   }
+  showWatchlistView();
+  showHomeStart();
+  updateSaveButtons();
+  if (activeTab === 'search') loadSuggestions();
   loadUpcoming();
   await Promise.all([loadUserActivity(), loadUserReminders()]);
+  activityReady = true;
   showWatchlistView();
 }
 
@@ -631,6 +671,12 @@ function renderWatchlist() {
   const container = document.getElementById('watchlist');
   if (!container) return;
   container.classList.remove('activity-list-mode');
+  document.getElementById('count').hidden = listState !== 'ready';
+  if (listState === 'loading') return showLoading(container, 'card', 6);
+  if (listState === 'failed') {
+    container.innerHTML = tryAgain("Couldn't load your list.", 'loadWatchlist()');
+    return;
+  }
   container.innerHTML = '';
 
   let filtered = watchlist;
@@ -664,6 +710,7 @@ function renderWatchlist() {
 function renderActivity() {
   const container = document.getElementById('watchlist');
   container.classList.add('activity-list-mode');
+  if (!activityReady) return showLoading(container, 'person', 5);
   const when = (iso) => new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const sections = [
     ['Reminders', userReminders.map(r => ({
@@ -812,25 +859,14 @@ async function loadDiscoverCategory(category = 'trending') {
   if (category === 'trending') loadSuggestions();
 
   if (!resultsContainer) return;
-  resultsContainer.innerHTML = `
-    <div class="empty-state">
-      <div class="spinner" style="margin-bottom:1rem;"></div>
-      <p>Loading ${titles[category] || 'titles'}...</p>
-    </div>
-  `;
+  const run = ++discoverRun;
+  showLoading(resultsContainer, 'card', 12);
 
   try {
     const res = await fetch(`/api/discover?category=${encodeURIComponent(category)}`);
     const data = await res.json();
-
-    if (!res.ok || data.error) {
-      resultsContainer.innerHTML = `
-        <div class="empty-state">
-          <p style="color: var(--g-red);">${escapeHtml(data.error || 'Server error loading discover titles.')}</p>
-        </div>
-      `;
-      return;
-    }
+    if (run !== discoverRun) return; // they've moved on to something else
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
 
     resultsContainer.innerHTML = '';
     const validItems = (data.results || []).filter(item => {
@@ -853,17 +889,19 @@ async function loadDiscoverCategory(category = 'trending') {
     });
   } catch (e) {
     console.error("Error loading discover category:", e);
-    resultsContainer.innerHTML = `
-      <div class="empty-state">
-        <p style="color: var(--g-red);">Error connecting to discover API.</p>
-      </div>
-    `;
+    if (run === discoverRun) resultsContainer.innerHTML = tryAgain("Couldn't load these.", `loadDiscoverCategory('${category}')`);
   }
 }
 
 /* ==========================================================================
    Backend Proxy Search & Media Cards
    ========================================================================== */
+let discoverRun = 0; // only the latest search or category may fill the results
+
+const tryAgain = (text, call) => `
+  <div class="empty-state"><p>${text} Check your connection and try again.</p>
+    <button type="button" class="g-btn g-btn-secondary" onclick="${call}">Try again</button></div>`;
+
 async function searchMedia() {
   const query = document.getElementById('searchInput').value.trim();
   const resultsContainer = document.getElementById('searchResults');
@@ -878,25 +916,14 @@ async function searchMedia() {
   document.getElementById('suggestionsSection').hidden = true;
   if (sectionTitle) sectionTitle.innerText = `Results for "${query}"`;
 
-  resultsContainer.innerHTML = `
-    <div class="loading-box">
-      <div class="spinner"></div>
-      <p>Searching TMDb for "${escapeHtml(query)}"...</p>
-    </div>
-  `;
+  const run = ++discoverRun;
+  showLoading(resultsContainer, 'card', 6);
 
   try {
     const res = await fetch(`/api/search?query=${encodeURIComponent(query)}`);
     const data = await res.json();
-
-    if (!res.ok || data.error) {
-      resultsContainer.innerHTML = `
-        <div class="empty-state">
-          <p style="color: var(--g-red);">${escapeHtml(data.error || 'Server error searching TMDb.')}</p>
-        </div>
-      `;
-      return;
-    }
+    if (run !== discoverRun) return;
+    if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
 
     resultsContainer.innerHTML = '';
     const validItems = (data.results || []).filter(item => item.media_type === 'movie' || item.media_type === 'tv');
@@ -916,11 +943,7 @@ async function searchMedia() {
     });
   } catch (e) {
     console.error(e);
-    resultsContainer.innerHTML = `
-      <div class="empty-state">
-        <p style="color: var(--g-red);">Error connecting to backend API. Please check server logs.</p>
-      </div>
-    `;
+    if (run === discoverRun) resultsContainer.innerHTML = tryAgain("Couldn't search.", 'searchMedia()');
   }
 }
 
@@ -963,6 +986,7 @@ function createMediaCard(item, { friendUid = null } = {}) {
    Full Media Details Page Logic
    ========================================================================== */
 let currentDetailsContext = null;
+let detailsRun = 0;
 
 async function openDetailsPage(id, mediaType, localItem = {}) {
   if (!currentUser) {
@@ -970,14 +994,11 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
     openAuth('signin');
     return;
   }
-  openDetailsView();
   const pageContent = document.getElementById('detailsPageContent');
-  pageContent.innerHTML = `
-    <div class="loading-box">
-      <div class="spinner"></div>
-      <p>Loading...</p>
-    </div>
-  `;
+  const redrawing = detailsOpen() && currentDetailsContext && currentDetailsContext.id === Number(id) && currentDetailsContext.mediaType === mediaType;
+  const run = ++detailsRun;
+  openDetailsView();
+  if (!redrawing) showLoading(pageContent, 'title', 1);
 
   let details = localItem || {};
   try {
@@ -990,6 +1011,13 @@ async function openDetailsPage(id, mediaType, localItem = {}) {
     console.warn("Failed fetching extra details:", e);
   }
 
+  if (run !== detailsRun) return; // another title was opened meanwhile
+  if (!details.title && !details.name) {
+    pageContent.innerHTML = `
+      <div class="empty-state"><p>Couldn't load this title. Check your connection and try again.</p>
+        <button type="button" class="g-btn g-btn-secondary" ${actionAttrs('openDetailsPage', id, mediaType)}>Try again</button></div>`;
+    return;
+  }
   currentDetailsContext = { id: parseInt(id), mediaType, details };
 
   try {
@@ -1034,7 +1062,7 @@ function renderDetailsPage(details, id, mediaType) {
     ${moreDetails(details, mediaType)}
     <section aria-labelledby="titlePostsHeading">
       <h3 id="titlePostsHeading" class="title-posts-heading">Posts</h3>
-      <div id="titlePosts"></div>
+      <div id="titlePosts">${skeleton('post', 2)}</div>
     </section>
   `;
 
@@ -1195,6 +1223,7 @@ function searchDraftTitle() {
     return;
   }
   titleSearchTimer = setTimeout(async () => {
+    showLoading(results, 'person', 3, 'button');
     let html;
     try {
       const res = await fetch(`/api/search?query=${encodeURIComponent(query)}`);
@@ -1222,7 +1251,7 @@ async function submitPost() {
   if (!title) return showError('Pick a film or show first.');
   if (!text && !score) return showError('Write something or give it some stars.');
   const button = document.getElementById('postSubmit');
-  button.disabled = true;
+  setBusy(button, true);
   try {
     const about = { tmdb_id: title.id, media_type: title.type };
     if (score) await postJson('/api/ratings', { ...about, score, review: text });
@@ -1233,7 +1262,7 @@ async function submitPost() {
     console.error('Posting failed:', e);
     showError("Couldn't post that. Check your connection and try again.");
   } finally {
-    button.disabled = false;
+    setBusy(button, false);
   }
 }
 
@@ -1358,7 +1387,7 @@ async function toggleThread(id, tmdbId, mediaType) {
     const button = form.querySelector('button');
     const content = box.value.trim();
     if (!content) return;
-    button.disabled = true;
+    setBusy(button, true);
     try {
       await postJson('/api/comments', { tmdb_id: tmdbId, media_type: mediaType, content, parent_id: id });
       box.value = '';
@@ -1367,10 +1396,11 @@ async function toggleThread(id, tmdbId, mediaType) {
       console.error('Reply failed:', err);
       showError("Couldn't post your reply. Check your connection and try again.");
     } finally {
-      button.disabled = false;
+      setBusy(button, false);
     }
   };
   form.querySelector('textarea').focus();
+  if (Number(count.textContent)) showLoading(list, 'person', Math.min(3, Number(count.textContent)));
   await load();
 }
 
@@ -1542,6 +1572,8 @@ async function saveReminderFromModal() {
 
   if (!remindAt) return showError('Please select a date and time for your reminder.');
 
+  const button = document.getElementById('reminderSave');
+  setBusy(button, true);
   try {
     const remindAtUtc = new Date(remindAt).toISOString();
     const res = await apiFetch(editingReminderId ? '/api/reminders/update' : '/api/reminders', {
@@ -1574,6 +1606,8 @@ async function saveReminderFromModal() {
     }
   } catch (e) {
     showError('Error setting reminder: ' + e.message);
+  } finally {
+    setBusy(button, false);
   }
 }
 
@@ -1632,6 +1666,8 @@ const deleteUserComment = (id) => deletePost('/api/comments/delete', { comment_i
 let userConnections = [];
 
 async function loadSocialData() {
+  showLoading(document.getElementById('friendsList'), 'person', 2, '.person-row');
+  showLoading(document.getElementById('userSearchResults'), 'person', 4, '.person-row');
   await loadFriendsList();
   await searchPublicUsers();
 }
@@ -1655,11 +1691,15 @@ async function searchPublicUsers() {
   const query = queryInput ? queryInput.value.trim() : '';
 
   const resultsDiv = document.getElementById('userSearchResults');
-  resultsDiv.innerHTML = `<p style="color:var(--g-subtext); font-size:0.85rem;">Searching...</p>`;
+  // A new search starts afresh; reloading the same one leaves the names in place
+  showLoading(resultsDiv, 'person', 4, resultsDiv.dataset.query === query && '.person-row');
+  resultsDiv.dataset.query = query;
 
   try {
     const res = await apiFetch(`/api/users/search?query=${encodeURIComponent(query)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const users = await res.json();
+    if (resultsDiv.dataset.query !== query) return;
 
     // Filter out users who are already connected friends so they only appear once under Connected Friends
     const availableUsers = users.filter(u => !userConnections.some(c => c.uid === u.uid));
@@ -1671,7 +1711,8 @@ async function searchPublicUsers() {
 
     resultsDiv.innerHTML = availableUsers.map(u => personRow(u, false)).join('');
   } catch (e) {
-    console.error(e);
+    console.error('Finding people failed:', e);
+    if (resultsDiv.dataset.query === query) resultsDiv.innerHTML = `<p class="quiet">Couldn't load people. Check your connection and try again.</p>`;
   }
 }
 
@@ -1681,6 +1722,7 @@ async function loadFriendsList() {
   const badge = document.getElementById('friendsCountBadge');
   try {
     const res = await apiFetch('/api/connections');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     userConnections = await res.json();
 
     if (badge) badge.innerText = userConnections.length;
@@ -1692,7 +1734,8 @@ async function loadFriendsList() {
 
     listDiv.innerHTML = userConnections.map(f => personRow(f, true)).join('');
   } catch (e) {
-    console.error(e);
+    console.error('Loading friends failed:', e);
+    listDiv.innerHTML = `<p class="quiet">Couldn't load your friends. Check your connection and try again.</p>`;
   }
 }
 
@@ -1741,12 +1784,15 @@ async function viewFriendWishlist(uid, name) {
   const gridEl = document.getElementById('friendWatchlistGrid');
 
   if (titleEl) titleEl.innerText = `${name}'s watchlist`;
-  if (gridEl) gridEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><p>Loading watchlist...</p></div>`;
+  gridEl.dataset.uid = uid;
+  showLoading(gridEl, 'card', 4);
+  titleEl.scrollIntoView();
 
   try {
     const res = await apiFetch(`/api/watchlist?user_id=${encodeURIComponent(uid)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const items = await res.json();
+    if (gridEl.dataset.uid !== uid) return;
 
     if (items.length === 0) {
       gridEl.innerHTML = `<div class="empty-state"><p>${escapeHtml(name)}'s watchlist is currently empty.</p></div>`;
@@ -1758,8 +1804,8 @@ async function viewFriendWishlist(uid, name) {
       const card = createMediaCard(item, { friendUid: uid });
       gridEl.appendChild(card);
     });
-    titleEl.scrollIntoView();
   } catch (e) {
+    if (gridEl.dataset.uid !== uid) return;
     gridEl.innerHTML = `<div class="empty-state"><p>Couldn't open this list. They may only share it with friends.</p></div>`;
   }
 }
@@ -1769,8 +1815,12 @@ async function viewFriendWishlist(uid, name) {
    ========================================================================== */
 function loadHome() {
   renderUpcoming();
-  document.getElementById('homeStart').hidden = watchlist.length > 0;
+  showHomeStart();
   loadFeed();
+}
+
+function showHomeStart() {
+  document.getElementById('homeStart').hidden = listState !== 'ready' || watchlist.length > 0;
 }
 
 const FIND_FRIENDS = `<p>Add a friend to see what they're saving and watching.</p><button type="button" class="g-btn g-btn-secondary" onclick="switchTab('social')"><svg class="icon" aria-hidden="true"><use href="#i-person-add"/></svg>Find friends</button>`;
@@ -1778,6 +1828,7 @@ const FIND_FRIENDS = `<p>Add a friend to see what they're saving and watching.</
 async function loadFeed() {
   const list = document.getElementById('feedList');
   const message = (text, action = '') => { list.innerHTML = `<div class="feed-empty"><p>${text}</p>${action}</div>`; };
+  showLoading(list, 'post', 4, '.post-name');
   try {
     const [feedRes, friendsRes] = await Promise.all([apiFetch('/api/feed'), apiFetch('/api/connections')]);
     if (!feedRes.ok || !friendsRes.ok) throw new Error(`HTTP ${feedRes.status}`);
@@ -1799,6 +1850,8 @@ async function loadFeed() {
 
 async function loadSuggestions() {
   const section = document.getElementById('suggestionsSection');
+  section.hidden = !watchlist.length;
+  showLoading(document.getElementById('suggestionsRow'), 'card', 8, '.title-card-open');
   try {
     const res = watchlist.length ? await apiFetch('/api/for-you') : null;
     if (res && !res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1820,75 +1873,98 @@ const ACTIONS = {
 
 document.addEventListener('click', (e) => {
   const button = e.target.closest('[data-action]');
-  if (!button || !Object.hasOwn(ACTIONS, button.dataset.action)) return;
-  ACTIONS[button.dataset.action].apply(button, JSON.parse(button.dataset.args));
+  if (!button || !Object.hasOwn(ACTIONS, button.dataset.action) || button.ariaBusy === 'true') return;
+  const work = ACTIONS[button.dataset.action].apply(button, JSON.parse(button.dataset.args));
+  // Not disabled: that would lose the keyboard's place when a question closes
+  if (work instanceof Promise && button.matches('.icon-btn, .g-btn')) {
+    button.setAttribute('aria-busy', 'true');
+    work.finally(() => button.removeAttribute('aria-busy'));
+  }
 });
 
 /* Global Modal Dismissal on Outside Backdrop Click & Escape Key */
 window.addEventListener('click', (e) => {
   // A stray tap mustn't lose the recovery code: it's only shown once
   if (e.target && e.target.classList.contains('modal-overlay') && e.target.id !== 'codeModal') {
-    e.target.style.display = 'none';
+    closeSheet(e.target);
   }
 });
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    document.querySelectorAll('.modal-overlay').forEach(modal => {
-      modal.style.display = 'none';
+    document.querySelectorAll('.modal-overlay:not(#codeModal)').forEach(modal => {
+      if (modal.style.display !== 'none') closeSheet(modal);
     });
   }
 });
 
 /* Touch Drag Gesture to Dismiss Mobile Modal Bottom Sheets (Header & Handle Only) */
+/* On phones, pull a sheet down from anywhere on it to close it, like any other app. */
 function initBottomSheetTouchGestures() {
-  document.querySelectorAll('.modal-card').forEach(card => {
-    const handle = card.querySelector('.modal-sheet-handle');
-    const header = card.querySelector('.modal-header');
+  document.querySelectorAll('.modal-overlay').forEach(overlay => {
+    if (overlay.id === 'codeModal') return; // shown once, so a stray swipe mustn't lose it
+    const card = overlay.querySelector('.modal-card');
+    let start = null;
+    let pulled = 0;
+    let trail = []; // the last moments of the pull, to tell a flick from a slow drag
 
-    let startY = 0;
-    let currentY = 0;
-    let isDragging = false;
-
-    const onTouchStart = (e) => {
-      if (window.innerWidth > 768) return;
-      startY = e.touches[0].clientY;
-      currentY = startY;
-      isDragging = true;
-      card.style.transition = 'none';
+    const settle = (closing) => {
+      start = null;
+      card.style.transition = 'transform 0.2s ease-out';
+      card.style.transform = closing ? 'translateY(100%)' : 'translateY(0)';
+      setTimeout(() => {
+        if (start) return; // caught again on its way back
+        if (closing) closeSheet(overlay);
+        overlay.classList.remove('is-dragged');
+        card.style.transition = '';
+        card.style.transform = '';
+      }, 200);
     };
 
-    if (handle) handle.addEventListener('touchstart', onTouchStart, { passive: true });
-    if (header) header.addEventListener('touchstart', onTouchStart, { passive: true });
-
-    window.addEventListener('touchmove', (e) => {
-      if (!isDragging || window.innerWidth > 768) return;
-      currentY = e.touches[0].clientY;
-      const diffY = currentY - startY;
-      if (diffY > 0) {
-        card.style.transform = `translateY(${diffY}px)`;
-      }
+    card.addEventListener('touchstart', e => {
+      pulled = 0;
+      start = null;
+      if (window.innerWidth > 900 || e.touches.length > 1) return;
+      // Partway down a list, a downward swipe is just scrolling
+      for (let part = e.target; part !== card; part = part.parentElement) if (part.scrollTop > 0) return;
+      start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      trail = [{ y: start.y, at: e.timeStamp }];
     }, { passive: true });
 
-    window.addEventListener('touchend', () => {
-      if (!isDragging || window.innerWidth > 768) return;
-      isDragging = false;
-      const diffY = currentY - startY;
-      card.style.transition = 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)';
-      if (diffY > 90) {
-        const modalOverlay = card.closest('.modal-overlay');
-        if (modalOverlay) {
-          card.style.transform = 'translateY(100%)';
-          setTimeout(() => {
-            modalOverlay.style.display = 'none';
-            card.style.transform = '';
-          }, 220);
-        }
-      } else {
-        card.style.transform = '';
+    card.addEventListener('touchmove', e => {
+      if (!start) return;
+      const down = e.touches[0].clientY - start.y;
+      const across = Math.abs(e.touches[0].clientX - start.x);
+      if (!pulled) {
+        if (down < 0 || across > Math.max(down, 8) || e.touches.length > 1) start = null;
+        if (!start || down < 6) return;
+        overlay.classList.add('is-dragged');
+        card.style.transition = 'none';
       }
-    }, { passive: true });
+      if (e.cancelable) e.preventDefault();
+      pulled = Math.max(1, down);
+      trail = [...trail.filter(point => e.timeStamp - point.at < 100), { y: e.touches[0].clientY, at: e.timeStamp }];
+      card.style.transform = `translateY(${pulled}px)`;
+    }, { passive: false });
+
+    card.addEventListener('touchend', async e => {
+      if (!start || !pulled) return;
+      const recent = trail.filter(point => e.timeStamp - point.at < 100);
+      // Speed while moving: the gap before the finger lifts isn't part of the flick
+      const flicked = pulled > 30 && recent.length > 1 && (recent.at(-1).y - recent[0].y) / (recent.at(-1).at - recent[0].at) > 0.4;
+      if (!flicked && pulled < Math.min(140, card.offsetHeight / 3)) return settle(false);
+      const written = [...card.querySelectorAll('textarea')].some(box => box.value.trim());
+      if (!written) return settle(true);
+      settle(false);
+      if (await askToConfirm("Discard what you've written?", 'Discard')) closeSheet(overlay);
+    });
+    card.addEventListener('touchcancel', () => { if (start && pulled) settle(false); });
   });
+}
+
+/* However a sheet is closed, do what its own Close button does. */
+function closeSheet(overlay) {
+  overlay.querySelector('.modal-close-btn').click();
 }
 
 /* Pull down at the top of a screen to reload what's on it */

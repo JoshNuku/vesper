@@ -257,11 +257,7 @@
         <div class="section-header">
           <h2 class="section-title" id="discoverSectionTitle">Trending this week</h2>
         </div>
-        <div id="searchResults" class="media-grid">
-          <div class="empty-state">
-            <p>Loading trending titles...</p>
-          </div>
-        </div>
+        <div id="searchResults" class="media-grid"></div>
       </div>
 
       <!-- 3. Friends & Social Tab -->
@@ -504,7 +500,7 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="icon-btn" onclick="openGoogleCalendarReminder()" aria-label="Add to Google Calendar" title="Add to Google Calendar"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></button>
-        <button type="button" class="g-btn" onclick="saveReminderFromModal()">Save</button>
+        <button type="button" class="g-btn" id="reminderSave" onclick="saveReminderFromModal()">Save</button>
       </div>
     </div>
   </div>

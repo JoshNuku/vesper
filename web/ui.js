@@ -70,7 +70,7 @@ function watchDialogs() {
 }
 
 /* Clickable elements that aren't buttons still work from the keyboard. */
-document.addEventListener('keydown', (e) => {
+if (typeof document !== 'undefined') document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button]')) {
     e.preventDefault();
     e.target.click();
@@ -94,7 +94,42 @@ function fitToKeyboard() {
   if (field && field.closest('.typing-pane')) field.scrollIntoView({ block: 'nearest' });
 }
 
-if (window.visualViewport) {
+if (typeof window !== 'undefined' && window.visualViewport) {
   visualViewport.addEventListener('resize', fitToKeyboard);
   visualViewport.addEventListener('scroll', fitToKeyboard);
+}
+
+/* ---- Loading ---- */
+
+const bar = (width) => `<i class="sk sk-line" style="width:${width}%"></i>`;
+
+/* Grey shapes laid out like the real thing, so nothing jumps when it arrives. */
+const SHAPES = {
+  post: `<div class="post" aria-hidden="true"><i class="sk sk-avatar"></i><div class="post-main">${bar(45)}${bar(80)}<i class="sk sk-title"></i></div></div>`,
+  card: `<div class="title-card" aria-hidden="true"><i class="sk title-card-poster sk-poster"></i>${bar(80)}${bar(40)}</div>`,
+  person: `<div class="sk-person" aria-hidden="true"><i class="sk sk-avatar"></i>${bar(40)}</div>`,
+  alert: `<div class="sk-alert" aria-hidden="true">${bar(55)}${bar(85)}</div>`,
+  film: `<li aria-hidden="true"><i class="sk sk-poster"></i>${bar(50)}${bar(80)}</li>`,
+  title: `<div aria-hidden="true"><div class="title-top"><i class="sk title-poster"></i><div class="sk-grow">${bar(85)}${bar(55)}${bar(65)}</div></div>
+    <div class="title-actions sk-actions"><i class="sk"></i><i class="sk"></i></div>${bar(100)}${bar(95)}${bar(60)}</div>`
+};
+
+function skeleton(kind, count = 1) {
+  const word = '<span class="visually-hidden">Loading</span>';
+  return (kind === 'film' ? `<li class="visually-hidden">Loading</li>` : word) + SHAPES[kind].repeat(count);
+}
+
+/* Fill a list with placeholders, unless it already shows something real. */
+function showLoading(box, kind, count, real) {
+  if (!real || !box.querySelector(real)) box.innerHTML = skeleton(kind, count);
+}
+
+function setBusy(button, busy) {
+  button.disabled = busy;
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { skeleton, showLoading };
 }

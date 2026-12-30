@@ -174,6 +174,7 @@ async function loadInbox() {
 
 async function openInbox() {
   const list = document.getElementById('inboxList');
+  showLoading(list, 'alert', 5, '.inbox-item');
   showPushState();
   try {
     await loadInbox();
