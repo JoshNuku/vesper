@@ -3998,14 +3998,22 @@ a.landing-logo {
   user-select: all;
 }
 
-/* Panes you type in: on a phone they start at the top and end where the keyboard begins */
+/* Panes you type in: on a phone each is a page of its own (see openTypingPane) */
 @media (max-width: 900px) {
+  .is-typing #landingPage,
+  .is-typing #mainAppView {
+    display: none !important;
+  }
+
   .typing-pane {
-    top: var(--seen-top, 0px) !important;
+    position: absolute !important;
     bottom: auto !important;
-    height: var(--seen-height, 100dvh) !important;
+    height: auto !important;
+    min-height: 100dvh;
     align-items: stretch !important;
     background: var(--g-bg) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   .typing-pane .modal-card {
@@ -4014,6 +4022,8 @@ a.landing-logo {
     border: 0 !important;
     border-radius: 0 !important;
     background: var(--g-bg);
+    box-shadow: none !important;
+    animation: none !important;
     padding-top: env(safe-area-inset-top, 0px) !important;
   }
 
@@ -4024,11 +4034,6 @@ a.landing-logo {
   .modal-sheet-handle,
   .modal-header {
     touch-action: none;
-  }
-
-  /* The app shows behind a sheet that's being pulled away */
-  .typing-pane.is-dragged {
-    background: rgba(0, 0, 0, 0.5) !important;
   }
 
   .typing-pane .modal-body {

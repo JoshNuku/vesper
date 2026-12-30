@@ -52,9 +52,9 @@ function watchDialogs() {
     openOverlay = nowOpen;
     pages.forEach(page => { page.inert = Boolean(nowOpen); });
     if (!nowOpen) {
-      if (returnFocusTo && returnFocusTo.isConnected) returnFocusTo.focus();
+      if (returnFocusTo && returnFocusTo.isConnected) returnFocusTo.focus({ preventScroll: true });
     } else if (!nowOpen.contains(document.activeElement)) {
-      nowOpen.querySelector('.modal-card').focus();
+      nowOpen.querySelector('.modal-card').focus({ preventScroll: true });
     }
   };
 
@@ -77,26 +77,27 @@ if (typeof document !== 'undefined') document.addEventListener('keydown', (e) =>
   }
 });
 
-/* A phone's keyboard covers the page without resizing it, so tell the panes
-   how much can still be seen. Pinch zoom shrinks the same numbers: ignore it. */
-function fitToKeyboard() {
-  const seen = window.visualViewport;
-  const covered = seen && seen.scale < 1.05 && window.innerHeight - seen.height > 80;
-  const style = document.documentElement.style;
-  if (!covered) {
-    style.removeProperty('--seen-top');
-    style.removeProperty('--seen-height');
-    return;
-  }
-  style.setProperty('--seen-top', `${seen.offsetTop}px`);
-  style.setProperty('--seen-height', `${seen.height}px`);
-  const field = document.activeElement;
-  if (field && field.closest('.typing-pane')) field.scrollIntoView({ block: 'nearest' });
+/* Panes with text boxes. On a phone the app behind is taken away while one is
+   open, so the pane is an ordinary page: iPhones scroll to a box when their
+   keyboard opens, and get lost if it's in a layer that floats or is still moving. */
+let scrollBehindPane = 0;
+
+function openTypingPane(id) {
+  const pane = document.getElementById(id);
+  if (pane.style.display !== 'none') return;
+  scrollBehindPane = window.scrollY;
+  document.body.classList.add('is-typing');
+  pane.style.display = 'flex';
+  if (window.innerWidth <= 900) window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-if (typeof window !== 'undefined' && window.visualViewport) {
-  visualViewport.addEventListener('resize', fitToKeyboard);
-  visualViewport.addEventListener('scroll', fitToKeyboard);
+function closeTypingPane(id) {
+  const pane = document.getElementById(id);
+  if (pane.style.display === 'none') return;
+  if (pane.contains(document.activeElement)) document.activeElement.blur(); // puts the keyboard away first
+  pane.style.display = 'none';
+  document.body.classList.remove('is-typing');
+  window.scrollTo({ top: scrollBehindPane, behavior: 'instant' });
 }
 
 /* ---- Loading ---- */

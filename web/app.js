@@ -251,11 +251,11 @@ function openAuth(mode = 'signup') {
   document.getElementById('authAvatars').innerHTML = mode === 'signup' ? avatarChoices('newAvatar', AVATARS[Math.floor(Math.random() * AVATARS.length)]) : '';
   document.getElementById('authPassword').value = '';
   document.getElementById('authPassword').autocomplete = mode === 'signup' || mode === 'recover' ? 'new-password' : 'current-password';
-  document.getElementById('authModal').style.display = 'flex';
+  openTypingPane('authModal');
 }
 
 function closeAuth() {
-  document.getElementById('authModal').style.display = 'none';
+  closeTypingPane('authModal');
   document.getElementById('authPassword').value = '';
   document.getElementById('authCode').value = '';
 }
@@ -1271,13 +1271,13 @@ function openComposer(title = null, heading = 'New post') {
   document.getElementById('postText').value = '';
   document.getElementById('postSpoiler').checked = false;
   document.getElementById('postSearch').value = '';
-  document.getElementById('postModal').style.display = 'flex';
+  openTypingPane('postModal');
   setDraftScore(0);
   setDraftTitle(title);
 }
 
 function closeComposer() {
-  document.getElementById('postModal').style.display = 'none';
+  closeTypingPane('postModal');
 }
 
 function setDraftTitle(title) {
@@ -1292,7 +1292,7 @@ function setDraftTitle(title) {
       <button type="button" class="link-btn" ${actionAttrs('setDraftTitle', null)}>Change</button>`;
   }
   updateDraftNote();
-  document.getElementById(title ? 'postText' : 'postSearch').focus();
+  document.getElementById(title ? 'postText' : 'postSearch').focus({ preventScroll: true });
 }
 
 /* Tapping the chosen star again clears it: stars are optional. */
@@ -1555,7 +1555,6 @@ function openReminderModal(id, title, mediaType = 'movie', posterPath = '', exis
   currentReminderPosterPath = posterPath;
   editingReminderId = existingReminderId;
 
-  const modal = document.getElementById('reminderModal');
   const titleEl = document.getElementById('reminderModalTitle');
   if (titleEl) {
     titleEl.textContent = existingReminderId ? 'Change reminder' : 'Remind me';
@@ -1575,12 +1574,11 @@ function openReminderModal(id, title, mediaType = 'movie', posterPath = '', exis
     noteEl.value = existingNote || '';
   }
 
-  if (modal) modal.style.display = 'flex';
+  openTypingPane('reminderModal');
 }
 
 function closeReminderModal() {
-  const modal = document.getElementById('reminderModal');
-  if (modal) modal.style.display = 'none';
+  closeTypingPane('reminderModal');
   editingReminderId = null;
 }
 
@@ -2081,6 +2079,7 @@ function initBottomSheetTouchGestures() {
       pulled = 0;
       start = null;
       if (window.innerWidth > 900 || e.touches.length > 1) return;
+      if (overlay.classList.contains('typing-pane') && window.scrollY > 0) return;
       // Partway down a list, a downward swipe is just scrolling
       for (let part = e.target; part !== card; part = part.parentElement) if (part.scrollTop > 0) return;
       start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
