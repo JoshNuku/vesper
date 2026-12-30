@@ -76,3 +76,25 @@ document.addEventListener('keydown', (e) => {
     e.target.click();
   }
 });
+
+/* A phone's keyboard covers the page without resizing it, so tell the panes
+   how much can still be seen. Pinch zoom shrinks the same numbers: ignore it. */
+function fitToKeyboard() {
+  const seen = window.visualViewport;
+  const covered = seen && seen.scale < 1.05 && window.innerHeight - seen.height > 80;
+  const style = document.documentElement.style;
+  if (!covered) {
+    style.removeProperty('--seen-top');
+    style.removeProperty('--seen-height');
+    return;
+  }
+  style.setProperty('--seen-top', `${seen.offsetTop}px`);
+  style.setProperty('--seen-height', `${seen.height}px`);
+  const field = document.activeElement;
+  if (field && field.closest('.typing-pane')) field.scrollIntoView({ block: 'nearest' });
+}
+
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fitToKeyboard);
+  visualViewport.addEventListener('scroll', fitToKeyboard);
+}

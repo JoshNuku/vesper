@@ -1862,5 +1862,88 @@ function initBottomSheetTouchGestures() {
   });
 }
 
+/* Pull down at the top of a screen to reload what's on it */
+async function refreshScreen() {
+  if (isOffline || !navigator.onLine) {
+    if (navigator.onLine) await startSession();
+    else showNotice("You're offline.");
+    return;
+  }
+  if (document.getElementById('detailsPage').style.display !== 'none') {
+    if (currentDetailsContext) await loadTitlePosts();
+    return;
+  }
+  const category = document.querySelector('#searchTab .discover-pill.active');
+  await {
+    home: async () => { await loadWatchlist(); renderUpcoming(); await loadFeed(); },
+    watchlist: loadWatchlist,
+    search: () => document.getElementById('searchInput').value.trim() ? searchMedia() : loadDiscoverCategory(category ? category.id.replace('pill-', '') : 'trending'),
+    social: loadSocialData,
+    inbox: openInbox
+  }[activeTab]();
+}
 
+function initPullToRefresh() {
+  const view = document.getElementById('mainAppView');
+  const spinner = Object.assign(document.createElement('div'), { className: 'pull-refresh', innerHTML: '<span></span>' });
+  spinner.setAttribute('aria-hidden', 'true');
+  view.append(spinner);
+  const ENOUGH = 70;
+  let start = null;
+  let pulled = 0;
+  let loading = false;
 
+  const place = distance => { spinner.style.transform = distance ? `translateY(${distance - 56}px) rotate(${distance * 4}deg)` : ''; };
+  const reset = () => {
+    start = null;
+    pulled = 0;
+    spinner.classList.remove('is-pulling', 'is-ready');
+    if (!loading) place(0);
+  };
+
+  view.addEventListener('touchstart', e => {
+    // A reload would wipe a reply that's half written
+    const replying = [...view.querySelectorAll('textarea')].some(box => box.value.trim());
+    start = !loading && !replying && e.touches.length === 1 && window.scrollY <= 0
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+
+  view.addEventListener('touchmove', e => {
+    if (!start) return;
+    const down = e.touches[0].clientY - start.y;
+    const across = Math.abs(e.touches[0].clientX - start.x);
+    if (!pulled && (down < 0 || across > down || e.touches.length > 1)) { // scrolling, or swiping a row of posters
+      start = null;
+      return;
+    }
+    if (down < 8 && !pulled) return;
+    if (e.cancelable) e.preventDefault();
+    pulled = Math.max(1, Math.min(down * 0.5, 100));
+    spinner.classList.add('is-pulling');
+    spinner.classList.toggle('is-ready', pulled >= ENOUGH);
+    place(pulled);
+  }, { passive: false });
+
+  view.addEventListener('touchcancel', reset);
+  view.addEventListener('touchend', async () => {
+    if (!start) return;
+    loading = pulled >= ENOUGH;
+    reset();
+    if (!loading) return;
+    spinner.classList.add('is-loading');
+    spinner.style.transform = 'translateY(14px)';
+    try {
+      // Long enough to be seen, so a quick reload doesn't look like nothing happened
+      await Promise.all([refreshScreen(), new Promise(done => setTimeout(done, 500))]);
+    } catch (e) {
+      console.error('Refresh failed:', e);
+      showError("Couldn't refresh. Check your connection and try again.");
+    } finally {
+      loading = false;
+      spinner.classList.remove('is-loading');
+      place(0);
+    }
+  });
+}
+
+initPullToRefresh();
