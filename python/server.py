@@ -1,3 +1,6 @@
+import functools
+import gzip
+import hashlib
 import http.server
 import json
 import os
@@ -55,6 +58,12 @@ DISCOVER_PATHS = {
 }
 
 _TMDB_CACHE = {}
+TMDB_SECONDS = 3600
+TMDB_KEEP = 100  # replies are up to about 100 KB each
+_tmdb_replies = {}
+# Keeps its connections open between questions
+tmdb_session = requests.Session()
+tmdb_session.mount('https://', requests.adapters.HTTPAdapter(pool_maxsize=16))
 _release_check_lock = threading.Lock()
 guesses = auth.GuessLimit()
 
@@ -66,10 +75,44 @@ class HttpError(Exception):
 
 
 def tmdb_get(path, **params):
-    params['api_key'] = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
-    response = requests.get(f"https://api.themoviedb.org/3/{path}", params=params, timeout=10)
-    response.raise_for_status()
-    return response.json()
+    """Ask TMDB, or repeat its answer from the last hour."""
+    key = (path, *sorted(params.items()))
+    until, reply = _tmdb_replies.get(key, (0, None))
+    if reply is None or until <= time.monotonic():
+        params['api_key'] = os.getenv("TMDB_API_KEY") or DEFAULT_TMDB_API_KEY
+        response = tmdb_session.get(f"https://api.themoviedb.org/3/{path}", params=params, timeout=10)
+        response.raise_for_status()
+        reply = response.content
+        while len(_tmdb_replies) >= TMDB_KEEP:
+            _tmdb_replies.pop(next(iter(_tmdb_replies), None), None)
+        _tmdb_replies[key] = (time.monotonic() + TMDB_SECONDS, reply)
+    return json.loads(reply)  # a fresh copy each time, as callers change it
+
+
+@functools.lru_cache(maxsize=64)
+def _packed(path, changed, size):
+    """A text file as it is, zipped, and with a tag that changes when it does."""
+    with open(path, 'rb') as f:
+        raw = f.read()
+    if path.endswith('sw.js'):
+        raw = raw.replace(b'__VERSION__', app_version().encode())
+    return raw, gzip.compress(raw, 9), f'W/"{hashlib.sha256(raw).hexdigest()[:20]}"'
+
+
+def app_version():
+    """Changes whenever any of the app's own files do, so phones fetch the new ones."""
+    names = sorted(e.path for e in os.scandir(WEB_DIR) if e.is_file())
+    stamps = tuple((name, os.stat(name).st_mtime_ns, os.stat(name).st_size) for name in names)
+    return _version_of(stamps)
+
+
+@functools.lru_cache(maxsize=2)
+def _version_of(stamps):
+    digest = hashlib.sha256()
+    for name, _, _ in stamps:
+        with open(name, 'rb') as f:
+            digest.update(f.read())
+    return digest.hexdigest()[:12]
 
 
 def get_media_brief(tmdb_id, media_type=None):
@@ -135,8 +178,9 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=WEB_DIR, **kwargs)
 
     def end_headers(self):
-        # Prevent browser from caching static files
-        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+        # Replies about people are never kept. Files are, but checked for changes each time.
+        is_api = getattr(self, 'path', '').startswith('/api/')  # a garbled request has no path
+        self.send_header('Cache-Control', 'no-store' if is_api else 'no-cache')
         self.send_header('X-Content-Type-Options', 'nosniff')
         super().end_headers()
 
@@ -148,9 +192,42 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         payload = json.dumps(data, default=str).encode('utf-8')
         self.send_response(status_code)
         self.send_header('Content-Type', 'application/json')
+        # Sign-in replies come from POST and are left alone, as zipping secrets can give them away
+        if self.command == 'GET' and len(payload) > 1000 and self._accepts_gzip():
+            payload = gzip.compress(payload, 5)
+            self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def _accepts_gzip(self):
+        return 'gzip' in self.headers.get('Accept-Encoding', '')
+
+    def _text_file(self):
+        """Send one of the app's text files, zipped, or just say it hasn't changed. False if it isn't one."""
+        path = self.translate_path(self.path)
+        if os.path.isdir(path):
+            path = os.path.join(path, 'index.html')
+        if not path.endswith(('.html', '.css', '.js', '.svg', '.webmanifest')) or not os.path.isfile(path):
+            return False
+        info = os.stat(path)
+        is_worker = path.endswith('sw.js')
+        raw, zipped, tag = _packed(path, app_version() if is_worker else info.st_mtime_ns, info.st_size)
+        same = self.headers.get('If-None-Match') == tag
+        self.send_response(304 if same else 200)
+        self.send_header('ETag', tag)
+        self.send_header('Vary', 'Accept-Encoding')
+        if not same:
+            body = zipped if self._accepts_gzip() else raw
+            self.send_header('Content-Type', self.guess_type(path))
+            if body is zipped:
+                self.send_header('Content-Encoding', 'gzip')
+            self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        if not same:
+            self.wfile.write(body)
+        return True
 
     def _user(self):
         """The caller, taken only from their verified sign-in token."""
@@ -195,7 +272,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if urllib.parse.urlparse(self.path).path.startswith('/api/'):
             self._handle(GET_ROUTES)
-        else:
+        elif not self._text_file():
             super().do_GET()
 
     def do_POST(self):

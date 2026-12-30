@@ -3,6 +3,7 @@ let watchlist = [];
 let currentUser = null;
 let activeTab = 'home';
 let upcomingTitles = [];
+let lastFeed = null; // { entries, hasFriends } as last shown
 let linkedPlace = placeFromUrl('/' + location.search);
 let isOffline = false;
 let listState = 'loading'; // then 'ready' or 'failed'
@@ -20,7 +21,8 @@ try {
   console.warn("Could not parse cached user:", e);
 }
 
-window.onload = () => {
+// Not window.onload: that would wait for every picture first
+document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initBottomSheetTouchGestures();
   watchDialogs();
@@ -40,7 +42,7 @@ window.onload = () => {
   });
   if (signInToken()) startSession();
   else endSession();
-};
+});
 
 /* ==========================================================================
    Accounts
@@ -54,6 +56,15 @@ function rememberUser(user) {
 async function startSession() {
   // The host sleeps when nobody has been by, so say why it's slow
   const slow = setTimeout(() => showNotice('Waking Vesper up. This can take up to a minute.'), 6000);
+  // Someone we know: load everything now rather than after the server confirms
+  // who they are. Every request carries the sign-in and is refused without it.
+  const token = signInToken();
+  let loading = null;
+  if (currentUser && !isOffline) {
+    restoreLastCopy();
+    loading = loadWatchlist();
+    if (!linkedPlace) enterAppDirectly(activeTab);
+  }
   try {
     const res = await apiFetch('/api/user/sync', {
       method: 'POST',
@@ -62,9 +73,12 @@ async function startSession() {
     });
     if (res.status === 401) return; // already signed out
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    rememberUser(await res.json());
+    const user = await res.json();
+    if (token !== signInToken()) return; // signed out meanwhile
+    rememberUser(user);
     isOffline = false;
   } catch (e) {
+    if (token !== signInToken()) return;
     if (e instanceof TypeError && currentUser) { // no connection
       openOffline();
       return;
@@ -80,14 +94,15 @@ async function startSession() {
     clearTimeout(slow);
   }
   updateAuthUI(true);
-  const loading = loadWatchlist(); // the feed doesn't need to wait for this
+  const alreadyOpen = Boolean(loading);
+  loading = loading || loadWatchlist(); // the feed doesn't need to wait for this
   if (linkedPlace) {
     await loading; // a title page shows whether it's saved and any reminder
     enterAppDirectly('home');
     openPlace(linkedPlace);
     linkedPlace = null;
     history.replaceState(history.state, '', location.pathname);
-  } else if (!detailsOpen() && !profileOpen()) { // they may have opened a title while this loaded
+  } else if (!alreadyOpen && !detailsOpen() && !profileOpen()) { // they may have opened a title while this loaded
     enterAppDirectly(activeTab);
   }
   if (!currentUser.onboarded) openWelcome();
@@ -102,23 +117,33 @@ function showAppLoading() {
   showLoading(document.getElementById('feedList'), 'post', 4, '.post-name');
 }
 
-/* No connection: show the list as it was last time. */
+/* Fill the screens with what was there last time. */
+function restoreLastCopy() {
+  try {
+    const copy = JSON.parse(localStorage.getItem('vesper_offline'));
+    if (!copy) return;
+    ({ watchlist = [], upcomingTitles = [], lastFeed = null } = copy);
+  } catch (e) {
+    console.warn('No copy from last time:', e);
+    return;
+  }
+  listState = 'ready';
+  renderUpcoming();
+  if (lastFeed) drawFeed();
+}
+
+/* No connection: leave up what was there last time. */
 function openOffline() {
   isOffline = true;
-  try {
-    ({ watchlist, upcomingTitles } = JSON.parse(localStorage.getItem('vesper_offline')) || { watchlist: [], upcomingTitles: [] });
-  } catch (e) {
-    console.warn('No offline copy:', e);
-  }
   listState = 'ready';
   activityReady = true;
   updateAuthUI(true);
-  enterAppDirectly('watchlist');
-  showNotice("You're offline. This is your list from last time.");
+  if (!lastFeed) enterAppDirectly('watchlist');
+  showNotice("You're offline. This is Vesper from last time.");
 }
 
 function keepOfflineCopy() {
-  if (!isOffline) localStorage.setItem('vesper_offline', JSON.stringify({ watchlist, upcomingTitles }));
+  if (!isOffline && currentUser) localStorage.setItem('vesper_offline', JSON.stringify({ watchlist, upcomingTitles, lastFeed }));
 }
 
 window.addEventListener('online', () => { if (isOffline) startSession(); });
@@ -137,6 +162,7 @@ function endSession() {
   currentUser = null;
   watchlist = [];
   upcomingTitles = [];
+  lastFeed = null;
   userReminders = [];
   userActivityData = { ratings: [], comments: [] };
   inbox = { items: [], unread: 0 };
@@ -401,7 +427,7 @@ async function loadOpening() {
     document.getElementById('openingList').innerHTML = films.map(film => `
       <li><button type="button" data-film="${Number(film.id)}" aria-pressed="false" ${actionAttrs('pickFilm', {
         id: film.id, title: film.title, poster_path: film.poster_path, release_date: film.release_date
-      })}><img src="${tmdbImage(film.poster_path, 'w500')}" alt="">
+      })}><img src="${tmdbImage(film.poster_path, 'w342')}" alt="">
         <strong>${countdown(film.release_date)}</strong><span>${escapeHtml(film.title)}</span></button></li>`).join('');
     // Start with one that still has both alerts to come
     if (films.length) tellStory(films.find(film => weekBefore(film.release_date, today)) || films[0]);
@@ -632,10 +658,15 @@ async function loadWatchlist() {
     listState = 'loading';
     showWatchlistView();
   }
+  const asked = { edits: listEdits, token: signInToken() };
+  const rest = Promise.all([loadUpcoming(), loadUserActivity(), loadUserReminders()]);
   try {
     const res = await apiFetch('/api/watchlist');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    watchlist = await res.json();
+    const fresh = await res.json();
+    if (asked.token !== signInToken()) return; // signed out meanwhile
+    // Something saved or removed while this was on its way is newer than this
+    if (asked.edits === listEdits) watchlist = fresh;
     keepOfflineCopy();
     listState = 'ready';
   } catch (e) {
@@ -646,8 +677,7 @@ async function loadWatchlist() {
   showHomeStart();
   updateSaveButtons();
   if (activeTab === 'search') loadSuggestions();
-  loadUpcoming();
-  await Promise.all([loadUserActivity(), loadUserReminders()]);
+  await rest;
   activityReady = true;
   showWatchlistView();
 }
@@ -775,7 +805,9 @@ function isSaved(id) {
 }
 
 /* Redraw whatever shows saved titles after the list changes. */
+let listEdits = 0;
 function watchlistChanged() {
+  listEdits++;
   keepOfflineCopy();
   if (currentWatchlistView !== 'activity') renderWatchlist();
   updateSaveButtons();
@@ -972,7 +1004,7 @@ function createMediaCard(item, { friendUid = null } = {}) {
   const mediaType = item.media_type || item.type || 'movie';
   const year = String(item.release_date || item.first_air_date || item.release_year || '').substring(0, 4);
   const rating = parseFloat(item.vote_average);
-  const poster = tmdbImage(item.poster_path, 'w500');
+  const poster = tmdbImage(item.poster_path, 'w342');
   const because = item.because || [];
 
   const card = document.createElement('div');
@@ -1907,25 +1939,30 @@ function showHomeStart() {
 
 const FIND_FRIENDS = `<p>Add a friend to see what they're saving and watching.</p><button type="button" class="g-btn g-btn-secondary" onclick="switchTab('social')"><svg class="icon" aria-hidden="true"><use href="#i-person-add"/></svg>Find friends</button>`;
 
+function drawFeed() {
+  const { entries, hasFriends } = lastFeed;
+  document.getElementById('feedList').innerHTML = entries.map(entry => postCard(entry)).join('')
+    + (hasFriends ? (entries.length ? '' : '<div class="feed-empty"><p>Nothing from your friends yet.</p></div>') : `<div class="feed-empty">${FIND_FRIENDS}</div>`);
+  updateSaveButtons();
+}
+
 async function loadFeed() {
   const list = document.getElementById('feedList');
   const message = (text, action = '') => { list.innerHTML = `<div class="feed-empty"><p>${text}</p>${action}</div>`; };
   showLoading(list, 'post', 4, '.post-name');
+  const token = signInToken();
   try {
     const [feedRes, friendsRes] = await Promise.all([apiFetch('/api/feed'), apiFetch('/api/connections')]);
     if (!feedRes.ok || !friendsRes.ok) throw new Error(`HTTP ${feedRes.status}`);
-    const entries = await feedRes.json();
-    const friends = await friendsRes.json();
-    if (entries.length) {
-      list.innerHTML = entries.map(entry => postCard(entry)).join('') + (friends.length ? '' : `<div class="feed-empty">${FIND_FRIENDS}</div>`);
-      updateSaveButtons();
-    } else if (friends.length) {
-      message('Nothing from your friends yet.');
-    } else {
-      list.innerHTML = `<div class="feed-empty">${FIND_FRIENDS}</div>`;
-    }
+    const fresh = { entries: await feedRes.json(), hasFriends: (await friendsRes.json()).length > 0 };
+    if (token !== signInToken()) return; // signed out meanwhile
+    lastFeed = fresh;
+    keepOfflineCopy();
+    // Don't wipe a reply that's being written
+    if (![...list.querySelectorAll('textarea, input')].some(field => field.value.trim())) drawFeed();
   } catch (e) {
     console.error('Error loading the feed:', e);
+    if (list.querySelector('.post')) return; // keep the posts from last time
     message("Couldn't load this. Check your connection and try again.", '<button type="button" class="g-btn g-btn-secondary" onclick="loadFeed()">Try again</button>');
   }
 }
@@ -2063,7 +2100,7 @@ async function refreshScreen() {
   if (profileOpen()) return redrawProfile();
   const category = document.querySelector('#searchTab .discover-pill.active');
   await {
-    home: async () => { await loadWatchlist(); renderUpcoming(); await loadFeed(); },
+    home: () => Promise.all([loadWatchlist(), loadFeed()]),
     watchlist: loadWatchlist,
     search: () => document.getElementById('searchInput').value.trim() ? searchMedia() : loadDiscoverCategory(category ? category.id.replace('pill-', '') : 'trending'),
     social: loadSocialData,

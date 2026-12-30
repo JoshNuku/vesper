@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import unittest
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -545,3 +546,66 @@ class AppFilesTest(ServerTestCase):
                 req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}", method="HEAD")
                 with urllib.request.urlopen(req, timeout=5) as r:
                     self.assertEqual(r.headers.get_content_type(), kind)
+
+    def test_pages_are_sent_small_and_only_once(self):
+        whole = self.call("GET", "/app.js")[1]
+        self.assertIsNone(self.headers["Content-Encoding"])
+        self.assertEqual(self.headers["Cache-Control"], "no-cache")
+        tag = self.headers["ETag"]
+        with self.assertRaises(UnicodeDecodeError):
+            self.call("GET", "/app.js", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(self.headers["Content-Encoding"], "gzip")
+        self.assertLess(int(self.headers["Content-Length"]), len(whole) / 3)
+        self.assertEqual(self.call("GET", "/app.js", headers={"If-None-Match": tag}), (304, ""))
+        self.assertEqual(self.call("GET", "/app.js", headers={"If-None-Match": '"other"'})[0], 200)
+
+    def test_files_outside_the_app_stay_out_of_reach(self):
+        for path in ("/../python/server.py", "/%2e%2e/python/server.py", "/..%5cpython%5cserver.py"):
+            self.assertNotIn("import json", self.call("GET", path)[1], path)
+
+    def test_the_offline_copy_is_renewed_when_a_file_changes(self):
+        first = self.call("GET", "/sw.js")[1]
+        self.assertNotIn("__VERSION__", first)
+        self.assertEqual(self.call("GET", "/sw.js")[1], first)
+        self.patch(server, "app_version", return_value="changed")
+        self.assertIn("vesper-changed", self.call("GET", "/sw.js")[1])
+
+    def test_private_replies_are_small_but_never_kept(self):
+        self.tmdb.return_value = {"results": [{"id": n, "title": "The same long name"} for n in range(200)]}
+        with self.assertRaises(UnicodeDecodeError):
+            self.call("GET", "/api/discover", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(self.headers["Content-Encoding"], "gzip")
+        self.call("GET", "/api/watchlist", user="ann")
+        self.assertIn("no-store", self.headers["Cache-Control"])
+
+
+class TmdbTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        reply = mock.Mock(content=b'{"results": [{"id": 1}]}')
+        self.get = mock.Mock(return_value=reply)
+        for target, name, new in ((server.tmdb_session, "get", self.get), (server, "_tmdb_replies", {}),
+                                  (server.time, "monotonic", lambda: self.now)):
+            p = mock.patch.object(target, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_same_question_is_asked_once_an_hour(self):
+        server.tmdb_get("movie/1")["results"].append("changed by the caller")
+        self.assertEqual(server.tmdb_get("movie/1"), {"results": [{"id": 1}]})
+        server.tmdb_get("movie/1", page=2)
+        self.assertEqual(self.get.call_count, 2)
+        self.now = 3601
+        server.tmdb_get("movie/1")
+        self.assertEqual(self.get.call_count, 3)
+
+    def test_failures_are_not_remembered(self):
+        self.get.return_value.raise_for_status.side_effect = [OSError, None]
+        with self.assertRaises(OSError):
+            server.tmdb_get("movie/1")
+        self.assertEqual(server.tmdb_get("movie/1"), {"results": [{"id": 1}]})
+
+    def test_only_so_many_are_remembered(self):
+        for n in range(server.TMDB_KEEP + 20):
+            server.tmdb_get(f"movie/{n}")
+        self.assertLessEqual(len(server._tmdb_replies), server.TMDB_KEEP)

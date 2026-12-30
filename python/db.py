@@ -2,6 +2,8 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
+from pool import Pool
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "media_tracker.db")
 
@@ -25,32 +27,31 @@ def get_masked_db_url():
         pass
     return "PostgreSQL (Configured)"
 
+def _connect(url):
+    import psycopg2
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    # Connect to PostgreSQL (try direct, fallback to sslmode='require')
+    try:
+        if "sslmode=" not in url and ("render.com" in url or "dpg-" in url or "amazonaws.com" in url or "supabase" in url):
+            return psycopg2.connect(url, sslmode='require', connect_timeout=10)
+        return psycopg2.connect(url, connect_timeout=10)
+    except Exception:
+        try:
+            return psycopg2.connect(url, sslmode='require', connect_timeout=10)
+        except Exception as e:
+            print(f"[VESPER DB FATAL] Failed to connect to PostgreSQL: {e}")
+            raise
+
+_pool = Pool(_connect)
+
 def get_connection():
     db_url = get_db_url()
     if db_url:
-        import psycopg2
-        url = db_url.strip()
-        if url.startswith("postgres://"):
-            url = url.replace("postgres://", "postgresql://", 1)
-        
-        # Connect to PostgreSQL (try direct, fallback to sslmode='require')
-        try:
-            if "sslmode=" not in url and ("render.com" in url or "dpg-" in url or "amazonaws.com" in url or "supabase" in url):
-                conn = psycopg2.connect(url, sslmode='require', connect_timeout=10)
-            else:
-                conn = psycopg2.connect(url, connect_timeout=10)
-            return conn
-        except Exception as e:
-            try:
-                conn = psycopg2.connect(url, sslmode='require', connect_timeout=10)
-                return conn
-            except Exception as e2:
-                print(f"[VESPER DB FATAL] Failed to connect to PostgreSQL: {e2}")
-                raise e2
-    else:
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        return conn
+        return _pool.get(db_url)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 def _sql(query):
     """Queries are written with SQLite's ? placeholders; Postgres wants %s."""

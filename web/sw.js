@@ -1,10 +1,9 @@
 /* Keeps a copy of the app itself for offline use, and shows notifications.
    API replies are private, so they are never stored here. */
-const CACHE = 'vesper-2';
+const CACHE = 'vesper-__VERSION__'; // the server fills this in, and it changes with every update
 const APP = ['/', '/style.css', '/safe.js', '/titles.js', '/ui.js', '/notify.js', '/app.js', '/manifest.webmanifest', '/images/icon-192.png',
   '/about', '/terms', '/privacy', '/page.js', '/images/logo.svg'];
 const LIBRARIES = ['https://fonts.gstatic.com', 'https://fonts.googleapis.com'];
-const SLOW_MS = 4000;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(APP)).then(() => self.skipWaiting()));
@@ -16,18 +15,16 @@ self.addEventListener('activate', (event) => {
     .then(() => self.clients.claim()));
 });
 
-/* The newest version if the server answers in time, otherwise our copy. The
-   host sleeps when idle and can take half a minute to wake up. */
+/* Our own copy straight away, because the host can take a minute to wake up.
+   Every update has a new version above, so the browser fetches the whole set
+   again in the background and the next visit uses it. */
 async function appFile(request, key) {
   const cache = await caches.open(CACHE);
   const saved = await cache.match(key);
-  const fresh = fetch(request).then(res => {
-    if (res.ok) cache.put(key, res.clone());
-    return res;
-  });
-  if (!saved) return fresh;
-  const tooSlow = new Promise(resolve => setTimeout(resolve, SLOW_MS, saved));
-  return Promise.race([fresh, tooSlow]).catch(() => saved);
+  if (saved) return saved;
+  const fresh = await fetch(request);
+  if (fresh.ok) cache.put(key, fresh.clone());
+  return fresh;
 }
 
 /* Fonts have versioned addresses, so one copy lasts. */
