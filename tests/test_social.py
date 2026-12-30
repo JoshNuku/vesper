@@ -1,4 +1,5 @@
 """Friend requests, blocking, reporting, invites, leaving, and watching things."""
+import os
 import unittest
 from unittest import mock
 
@@ -455,6 +456,20 @@ class PreviewTest(SocialTestCase):
     def test_a_shared_invite_names_the_person(self):
         code = self.get("/api/invite", "ann")["code"]
         self.assertIn('content="ann invited you to Vesper"', self.call("GET", f"/join/{code}")[1])
+
+    def test_pages_without_a_poster_show_the_logo(self):
+        logo = '<meta property="og:image" content="https://vesper.example/images/preview.png">'
+        self.assertTrue(os.path.isfile(os.path.join(server.WEB_DIR, "images", "preview.png")))
+        server._packed.cache_clear()
+        self.addCleanup(server._packed.cache_clear)
+        with mock.patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://vesper.example/"}):
+            code = self.get("/api/invite", "ann")["code"]
+            for path in ("/", f"/join/{code}", "/join/nope", "/about", "/terms", "/privacy"):
+                self.assertEqual(self.call("GET", path)[1].count(logo), 1, path)
+            self.tmdb.return_value = {"title": "Dune", "poster_path": "/d.jpg"}
+            self.assertNotIn("preview.png", self.call("GET", "/t/movie-603")[1])
+            self.tmdb.side_effect = OSError
+            self.assertIn(logo, self.call("GET", "/t/movie-603")[1])
 
     def test_a_bad_link_or_no_tmdb_still_opens_the_app(self):
         self.tmdb.side_effect = OSError

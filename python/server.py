@@ -98,6 +98,14 @@ def tmdb_get(path, **params):
     return json.loads(reply)  # a fresh copy each time, as callers change it
 
 
+LOGO_CARD = "/images/preview.png"  # what a chat shows for a link with no poster
+
+
+def full_address(path):
+    """Chats only fetch a preview picture by its whole address. Render says what ours is."""
+    return os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/') + path
+
+
 @functools.lru_cache(maxsize=64)
 def _packed(path, changed, size):
     """A text file as it is, zipped, and with a tag that changes when it does."""
@@ -105,6 +113,8 @@ def _packed(path, changed, size):
         raw = f.read()
     if path.endswith('sw.js'):
         raw = raw.replace(b'__VERSION__', app_version().encode())
+    if path.endswith('.html'):
+        raw = raw.replace(f'content="{LOGO_CARD}"'.encode(), f'content="{html.escape(full_address(LOGO_CARD))}"'.encode())
     return raw, gzip.compress(raw, 9), f'W/"{hashlib.sha256(raw).hexdigest()[:20]}"'
 
 
@@ -234,7 +244,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         found = re.fullmatch(r"/t/(movie|tv)-(\d{1,12})|/join/([\w-]{1,32})", urllib.parse.urlparse(self.path).path)
         if not found:
             return None
-        title, about, image = "Vesper", "Save it now. Hear when it's out.", None
+        title, about, image = "Vesper", "Save it now. Hear when it's out.", full_address(LOGO_CARD)
         kind, tmdb_id, code = found.groups()
         try:
             if code:
@@ -250,11 +260,10 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                     image = f"https://image.tmdb.org/t/p/w500{item['poster_path']}"
         except Exception as e:
             print(f"[PREVIEW] {type(e).__name__}")
-        site = os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')
-        if not image and site:
-            image = f"{site}/images/icon-512.png"
         tags = {"og:site_name": "Vesper", "og:type": "website", "og:title": title, "og:description": about, "og:image": image}
-        head = "".join(f'<meta property="{name}" content="{html.escape(value)}">\n  ' for name, value in tags.items() if value)
+        card = "summary_large_image" if image == full_address(LOGO_CARD) else "summary"
+        head = "".join(f'<meta property="{name}" content="{html.escape(value)}">\n  ' for name, value in tags.items())
+        head += f'<meta name="twitter:card" content="{card}">\n  '
         with open(os.path.join(WEB_DIR, 'index.html'), encoding='utf-8', newline='') as f:
             page = f.read()
         return re.sub(r'<meta property="og:.*?</title>', lambda _: f"{head}<title>{html.escape(title)}</title>", page, count=1, flags=re.S).encode()
