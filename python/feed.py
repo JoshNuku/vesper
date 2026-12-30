@@ -1,4 +1,25 @@
 """Turns friends' saves, ratings and comments into a short feed."""
+from datetime import timedelta
+
+import bot
+
+BOT_DAYS = 7
+BUSY = 5
+
+
+def quieten_bot(events, viewer, now):
+    """Keep the bot's last week of posts, or only its newest when friends are busy."""
+    since = f"{now - timedelta(days=BOT_DAYS):%Y-%m-%dT%H:%M}"
+    friends = sum(e["uid"] not in (viewer, bot.UID) and e["at"] >= since for e in events)
+    left = 1 if friends >= BUSY else BOT_DAYS
+    kept = []
+    for e in events:  # newest first
+        if e["uid"] == bot.UID:
+            if e["at"] < since or not left:
+                continue
+            left -= 1
+        kept.append(e)
+    return kept
 
 
 def group(events, limit=20):
@@ -15,6 +36,6 @@ def group(events, limit=20):
             break
         entries.append({
             **{k: e[k] for k in ("kind", "id", "at", "score", "text", "likes", "liked", "replies")}, "titles": [title],
-            "user": {"uid": e["uid"], "display_name": e["display_name"], "photo_url": e["photo_url"]},
+            "user": {"uid": e["uid"], "display_name": e["display_name"], "photo_url": e["photo_url"], "bot": e["uid"] == bot.UID},
         })
     return entries

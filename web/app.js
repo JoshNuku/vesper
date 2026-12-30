@@ -286,6 +286,7 @@ async function closeWelcome() {
 
 function openSettings() {
   document.getElementById('publicProfileToggle').checked = currentUser.is_public !== false;
+  document.getElementById('botToggle').checked = !currentUser.mute_bot;
   document.getElementById('settingsModal').style.display = 'flex';
   document.getElementById('settingsAvatars').hidden = true;
   document.getElementById('avatarBtn').setAttribute('aria-expanded', false);
@@ -305,6 +306,30 @@ async function saveSettings(changes) {
     showError(`Couldn't save that: ${e.message}`);
     return false;
   }
+}
+
+/* The daily film news. The server works out who still wants it. */
+async function setBotShown(on) {
+  const saved = await saveSettings({ mute_bot: !on });
+  if (saved) loadFeed();
+  return saved;
+}
+
+function aboutBot() {
+  if (currentUser.mute_bot) {
+    showNotice('Vesper is a bot that posts film news once a day. You muted it.');
+    return;
+  }
+  showNotice('Vesper is a bot. It posts film news once a day.', {
+    actionLabel: 'Mute',
+    onAction: async () => {
+      if (await setBotShown(false)) showNotice('Muted. You can turn it back on in Settings.');
+    }
+  });
+}
+
+async function changeBot(toggle) {
+  if (!await setBotShown(toggle.checked)) toggle.checked = !toggle.checked;
 }
 
 async function changePublic(toggle) {
@@ -1224,6 +1249,7 @@ const ICONS = {
 const icon = (name) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
 function personAction(uid, name) {
+  if (uid === 'vesper') return actionAttrs('aboutBot');
   return currentUser && uid === currentUser.uid
     ? actionAttrs('openPlace', { tab: 'watchlist' })
     : actionAttrs('openFriend', uid, name);
@@ -1246,9 +1272,9 @@ function postCard(entry, { onTitlePage = false } = {}) {
 
   return `
     <article class="post">
-      <button type="button" class="post-avatar" ${person} aria-label="${escapeHtml(name)}'s list"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
+      <button type="button" class="post-avatar" ${person} aria-label="${user.bot ? 'About the Vesper bot' : `${escapeHtml(name)}'s list`}"><img src="${safeImageUrl(user.photo_url, defaultAvatar(user.uid))}" alt="" referrerpolicy="no-referrer"></button>
       <div class="post-main">
-        <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${saved ? `<span>saved ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
+        <p class="post-head"><button type="button" class="post-name" ${person}>${escapeHtml(name)}</button>${user.bot ? '<span class="bot-label">Bot</span>' : ''}${saved ? `<span>saved ${titles.length > 1 ? `${titles.length} titles` : 'this'}</span>` : ''}<time datetime="${escapeHtml(entry.at)}">${timeAgo(entry.at)}</time></p>
         ${entry.score ? `<p class="post-stars" role="img" aria-label="${escapeHtml(entry.score)} out of 5 stars">${renderStarRating(entry.score)}</p>` : ''}
         ${entry.text ? `<p class="post-text">${escapeHtml(entry.text)}</p>` : ''}
         ${onTitlePage ? '' : titles.length > 1 ? postPosters(titles, person) : postTitle(first)}
@@ -1747,6 +1773,8 @@ function loadHome() {
   loadFeed();
 }
 
+const FIND_FRIENDS = `<p>Add a friend to see what they're saving and watching.</p><button type="button" class="g-btn g-btn-secondary" onclick="switchTab('social')"><svg class="icon" aria-hidden="true"><use href="#i-person-add"/></svg>Find friends</button>`;
+
 async function loadFeed() {
   const list = document.getElementById('feedList');
   const message = (text, action = '') => { list.innerHTML = `<div class="feed-empty"><p>${text}</p>${action}</div>`; };
@@ -1754,13 +1782,14 @@ async function loadFeed() {
     const [feedRes, friendsRes] = await Promise.all([apiFetch('/api/feed'), apiFetch('/api/connections')]);
     if (!feedRes.ok || !friendsRes.ok) throw new Error(`HTTP ${feedRes.status}`);
     const entries = await feedRes.json();
+    const friends = await friendsRes.json();
     if (entries.length) {
-      list.innerHTML = entries.map(entry => postCard(entry)).join('');
+      list.innerHTML = entries.map(entry => postCard(entry)).join('') + (friends.length ? '' : `<div class="feed-empty">${FIND_FRIENDS}</div>`);
       updateSaveButtons();
-    } else if ((await friendsRes.json()).length) {
+    } else if (friends.length) {
       message('Nothing from your friends yet.');
     } else {
-      message("Add a friend to see what they're saving and watching.", '<button type="button" class="g-btn g-btn-secondary" onclick="switchTab(\'social\')"><svg class="icon" aria-hidden="true"><use href="#i-person-add"/></svg>Find friends</button>');
+      list.innerHTML = `<div class="feed-empty">${FIND_FRIENDS}</div>`;
     }
   } catch (e) {
     console.error('Error loading the feed:', e);
@@ -1786,7 +1815,7 @@ async function loadSuggestions() {
 const ACTIONS = {
   openPlace, openDetailsPage, leaveDetails, openFriend, viewFriendWishlist, connectUser, disconnectUser,
   pickFilm, openComposer, setDraftTitle, toggleLike, toggleThread, toggleSaved, deleteUserRating, deleteUserComment,
-  openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect
+  openReminderModal, deleteUserReminder, openGoogleCalendarReminderDirect, aboutBot
 };
 
 document.addEventListener('click', (e) => {

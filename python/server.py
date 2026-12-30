@@ -24,6 +24,7 @@ if os.path.exists(env_path):
                 os.environ.setdefault(k.strip(), v.strip())
 
 import alerts  # noqa: E402
+import bot  # noqa: E402
 import feed  # noqa: E402
 import push  # noqa: E402
 import titles  # noqa: E402
@@ -260,7 +261,7 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         if not auth.valid_password(password):
             raise HttpError(400, "Passwords need at least 8 characters.")
         photo = avatar_url(body.get('avatar'))
-        if get_login(username)[0]:
+        if username.lower() == bot.NAME.lower() or get_login(username)[0]:
             raise HttpError(409, "That username is taken.")
         user = create_user(f"u_{secrets.token_hex(12)}", username, auth.hash_password(password), photo,
                            optional_country(body.get('country')))
@@ -344,7 +345,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
     def settings(self, me, body):
         photo = avatar_url(body['avatar']) if 'avatar' in body else None
         user = update_user_settings(me['uid'], photo_url=photo, is_public=body.get('is_public'), onboarded=body.get('onboarded'),
-                                    country=optional_country(body.get('country')))
+                                    country=optional_country(body.get('country')),
+                                    mute_bot=bool(body['mute_bot']) if 'mute_bot' in body else None)
         if not user:
             raise HttpError(404, "User not found.")
         return user
@@ -489,7 +491,9 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
         return {"status": "success" if delete_comment(require_id(q.get('comment_id'), 'comment_id'), me['uid']) else "error"}
 
     def friends_feed(self, me, q):
-        return self._with_titles(feed.group(get_events(me['uid'])))
+        muted = (get_user(me['uid']) or {}).get('mute_bot')
+        events = get_events(me['uid'], also=None if muted else bot.UID)
+        return self._with_titles(feed.group(feed.quieten_bot(events, me['uid'], datetime.now(timezone.utc))))
 
     def title_posts(self, me, q):
         title = require_id(q.get('tmdb_id'), 'tmdb_id'), require_media_type(q.get('type'))
@@ -641,6 +645,10 @@ def run_release_check():
     if not _release_check_lock.acquire(blocking=False):
         return
     try:
+        try:
+            bot.post_daily(tmdb_get, datetime.now(timezone.utc))
+        except Exception as e:
+            print(f"[BOT] {type(e).__name__}")
         from checker import check_releases
         check_releases()
     finally:

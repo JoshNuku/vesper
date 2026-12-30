@@ -429,7 +429,8 @@ def init_db():
         for table, column in (("ratings", "media_type VARCHAR(10)"), ("comments", "media_type VARCHAR(10)"),
                               ("users", "country VARCHAR(2)"),
                               # Empty for accounts made with Google, before usernames
-                              ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT"), ("users", "recovery_hash VARCHAR(64)")):
+                              ("users", "username_key VARCHAR(64)"), ("users", "password_hash TEXT"), ("users", "recovery_hash VARCHAR(64)"),
+                              ("users", "mute_bot BOOLEAN DEFAULT FALSE")):
             try:
                 cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column};")
                 conn.commit()
@@ -458,9 +459,9 @@ def get_user(uid):
         conn = get_connection()
         cursor = conn.cursor()
         if db_url:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country FROM users WHERE uid = %s;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country, mute_bot FROM users WHERE uid = %s;", (uid,))
         else:
-            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country FROM users WHERE uid = ?;", (uid,))
+            cursor.execute("SELECT uid, email, display_name, photo_url, is_public, onboarded, created_at, country, mute_bot FROM users WHERE uid = ?;", (uid,))
         row = cursor.fetchone()
         conn.close()
         if not row:
@@ -469,6 +470,7 @@ def get_user(uid):
             user = dict(row)
             user["is_public"] = bool(user["is_public"])
             user["onboarded"] = bool(user["onboarded"])
+            user["mute_bot"] = bool(user["mute_bot"])
             return user
         else:
             return {
@@ -479,7 +481,8 @@ def get_user(uid):
                 "is_public": bool(row[4]),
                 "onboarded": bool(row[5]),
                 "created_at": str(row[6]),
-                "country": row[7]
+                "country": row[7],
+                "mute_bot": bool(row[8])
             }
     except Exception as e:
         print("[DB ERROR] get_user failed:", e)
@@ -492,6 +495,14 @@ def create_user(uid, username, password_hash, photo_url, country=None):
         VALUES (?, '', ?, ?, ?, ?, ?) ON CONFLICT (username_key) DO NOTHING;
     """, (uid, username, photo_url, country, username.lower(), password_hash))
     return get_user(uid) if added else None
+
+def ensure_bot(uid, name, photo_url):
+    """The bot's account. No password, so nobody can sign in as it. Private, so it can't be found or added."""
+    _query("""INSERT INTO users (uid, email, display_name, photo_url, is_public, username_key)
+              VALUES (?, '', ?, ?, ?, ?) ON CONFLICT DO NOTHING;""", (uid, name, photo_url, False, name.lower()))
+
+def get_titles_posted_by(user_id):
+    return set(_query("SELECT DISTINCT tmdb_id, media_type FROM comments WHERE user_id = ? AND parent_id IS NULL;", (user_id,), fetch=True))
 
 def get_login(username):
     """(uid, password hash) for a username, or (None, None)."""
@@ -530,7 +541,7 @@ def extend_session(token_hash, expires_at):
 def delete_session(token_hash):
     _query("DELETE FROM sessions WHERE token_hash = ?;", (token_hash,))
 
-def update_user_settings(uid, is_public=None, onboarded=None, country=None, photo_url=None):
+def update_user_settings(uid, is_public=None, onboarded=None, country=None, photo_url=None, mute_bot=None):
     if not uid:
         return None
     db_url = get_db_url()
@@ -546,14 +557,16 @@ def update_user_settings(uid, is_public=None, onboarded=None, country=None, phot
         new_country = country if country is not None else user["country"]
         new_photo = photo_url if photo_url is not None else user["photo_url"]
 
+        new_mute = mute_bot if mute_bot is not None else user["mute_bot"]
+
         if db_url:
             cursor.execute("""
-                UPDATE users SET is_public = %s, onboarded = %s, country = %s, photo_url = %s WHERE uid = %s;
-            """, (new_public, new_onboarded, new_country, new_photo, uid))
+                UPDATE users SET is_public = %s, onboarded = %s, country = %s, photo_url = %s, mute_bot = %s WHERE uid = %s;
+            """, (new_public, new_onboarded, new_country, new_photo, bool(new_mute), uid))
         else:
             cursor.execute("""
-                UPDATE users SET is_public = ?, onboarded = ?, country = ?, photo_url = ? WHERE uid = ?;
-            """, (1 if new_public else 0, 1 if new_onboarded else 0, new_country, new_photo, uid))
+                UPDATE users SET is_public = ?, onboarded = ?, country = ?, photo_url = ?, mute_bot = ? WHERE uid = ?;
+            """, (1 if new_public else 0, 1 if new_onboarded else 0, new_country, new_photo, 1 if new_mute else 0, uid))
         conn.commit()
         conn.close()
         return get_user(uid)
@@ -960,7 +973,7 @@ def get_user_activity(user_id):
         w_map = {}
         for row in w_rows:
             if isinstance(row, dict) or hasattr(row, 'keys'):
-                if row.get("tmdb_id") is not None:
+                if row["tmdb_id"] is not None:
                     w_map[int(row["tmdb_id"])] = {
                         "title": row["title"],
                         "poster_path": row["poster_path"],
@@ -1249,16 +1262,16 @@ def set_like(user_id, kind, post_id, on):
     else:
         _query("DELETE FROM likes WHERE user_id = ? AND kind = ? AND post_id = ?;", (user_id, kind, post_id))
 
-def get_events(viewer, title=None, limit=80):
+def get_events(viewer, title=None, limit=80, also=None):
     """Posts newest first. With no title: what the viewer and their friends posted
-    and what friends saved. With (tmdb_id, type): everyone's posts about that title."""
+    and what friends saved, plus one more account if given. With (tmdb_id, type): everyone's posts about that title."""
     if title:
         where, params = "e.kind <> 'saved' AND e.tmdb_id = ? AND (e.type = ? OR e.type IS NULL)", tuple(title)
     else:
-        where = """((e.kind <> 'saved' AND e.user_id = ?) OR e.user_id IN (
+        where = """((e.kind <> 'saved' AND e.user_id IN (?, ?)) OR e.user_id IN (
             SELECT CASE WHEN requester_id = ? THEN receiver_id ELSE requester_id END
             FROM connections WHERE requester_id = ? OR receiver_id = ?))"""
-        params = (viewer,) * 4
+        params = (viewer, also or viewer, viewer, viewer, viewer)
     saved_type = "(SELECT MIN(w.type) FROM watchlist w WHERE w.tmdb_id = p.tmdb_id)"
     rows = _query(f"""
         WITH events AS (

@@ -56,3 +56,12 @@ class PrivacyTest(DbTestCase):
         db.init_db()
         self.assertIsNone(db.get_user("old")["country"])
         self.assertEqual(db.update_user_settings("old", country="GH")["country"], "GH")
+
+
+class ActivityTest(DbTestCase):
+    def test_my_activity_names_the_titles_from_saved_lists(self):
+        self.add_user("ann")
+        db.add_to_watchlist({"tmdb_id": 603, "title": "The Matrix", "type": "movie", "poster_path": "/m.jpg"}, "ann")
+        db.add_comment("ann", 603, "Again!", media_type="movie")
+        comment = db.get_user_activity("ann")["comments"][0]
+        self.assertEqual((comment.get("title"), comment.get("poster_path")), ("The Matrix", "/m.jpg"))

@@ -4043,3 +4043,16 @@ a.landing-logo {
 .watch-peek img {
   box-shadow: 0 0 0 1px var(--g-border);
 }
+
+.post-head .bot-label {
+  padding: 0 0.4rem;
+  border: 1px solid var(--g-border);
+  border-radius: 6px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.notice button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

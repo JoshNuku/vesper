@@ -143,7 +143,12 @@ class AccountTest(ServerTestCase):
 
     def test_every_avatar_has_a_picture(self):
         folder = os.path.join(server.WEB_DIR, "images", "avatars")
-        self.assertEqual({f[:-4] for f in os.listdir(folder)}, set(server.AVATARS) | {"person"})
+        self.assertEqual({f[:-4] for f in os.listdir(folder)}, set(server.AVATARS) | {"person", "vesper"})
+
+    def test_nobody_can_wear_the_bots_picture(self):
+        self.assertEqual(self.call("POST", "/api/signup", {**self.NEW, "avatar": "vesper"})[0], 400)
+        token = self.call("POST", "/api/signup", self.NEW)[1]["token"]
+        self.assertEqual(self.call("POST", "/api/user/settings", {"avatar": "vesper"}, token)[0], 400)
 
 
 class SignInTest(ServerTestCase):

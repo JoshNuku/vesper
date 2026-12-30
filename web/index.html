@@ -46,6 +46,7 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M16 4v16M3 9h5M3 15h5M16 9h5M16 15h5"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 20 3M16 7l3 3"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
@@ -416,6 +417,11 @@
           <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>
           <span class="setting-text"><strong>Let people find me</strong><small>When off, only friends see your list</small></span>
           <span class="switch-control"><input type="checkbox" role="switch" id="publicProfileToggle" onchange="changePublic(this)"><span class="switch-slider"></span></span>
+        </label>
+        <label class="setting-row">
+          <svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>
+          <span class="setting-text"><strong>Daily film news</strong><small>Posts from the Vesper bot</small></span>
+          <span class="switch-control"><input type="checkbox" role="switch" id="botToggle" onchange="changeBot(this)"><span class="switch-slider"></span></span>
         </label>
         <label class="setting-row">
           <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
